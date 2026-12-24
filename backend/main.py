@@ -252,11 +252,11 @@ class AgentInput(BaseModel):
     timezone: str = "Asia/Kolkata"
 
 
-def sarvam():
+def sarvam(timeout=None):
     key = os.getenv("SARVAM_API_KEY")
     if not key:
         raise HTTPException(503, "Sarvam is not configured")
-    return SarvamAI(api_subscription_key=key)
+    return SarvamAI(api_subscription_key=key, **({"timeout": timeout} if timeout else {}))
 
 
 def tool(name, description, properties, required):
@@ -357,7 +357,7 @@ def transcribe(file: UploadFile = File(...), language: str = Form("en-IN"), uid=
 
 
 class SpeechInput(BaseModel):
-    text: str = Field(min_length=1, max_length=2500)
+    text: str = Field(min_length=1, max_length=500)
     language: Literal["en-IN", "hi-IN", "te-IN"] = "en-IN"
     style: Literal["calm", "standard", "expressive"] = "standard"
 
@@ -365,23 +365,19 @@ class SpeechInput(BaseModel):
 @app.post("/speak")
 def speak(data: SpeechInput, uid=Depends(user)):
     try:
-        pace, temperature = {
-            "calm": (0.9, 0.4),
-            "standard": (1.0, 0.6),
-            "expressive": (1.05, 0.8),
-        }[data.style]
-        speaker = {
-            "en-IN": "simran_en_customer",
-            "hi-IN": "simran_hi_assistant",
-            "te-IN": "kavitha_te_conversation",
-        }[data.language]
-        response = sarvam().text_to_speech.convert(text=data.text, language_code=data.language,
-                    model="bulbul:v4-flash", speaker=speaker, pace=pace, temperature=temperature,
+        pace = 0.9 if data.style == "calm" else 1.0
+        speech_text = ("<happy> " if data.style == "expressive" else "") + data.text
+        if len(speech_text) > 500:
+            raise HTTPException(422, "Speech text including tags must be 500 characters or fewer")
+        response = sarvam(timeout=90).text_to_speech.convert(text=speech_text, language_code=data.language,
+                    model="bulbul:v4-pro", speaker="aparna_en_companion", pace=pace,
                     output_audio_codec="wav")
         return {"audio": response.audios[0]}
     except HTTPException:
         raise
-    except Exception:
+    except Exception as exc:
+        if getattr(exc, "status_code", None) == 422:
+            raise HTTPException(503, "Bulbul v4 Pro request rejected. Check your Sarvam Pro access and voice settings.") from None
         log.exception("Speech generation failed")
         raise HTTPException(502, "Speech generation failed") from None
 

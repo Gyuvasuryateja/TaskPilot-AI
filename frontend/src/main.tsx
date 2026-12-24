@@ -175,10 +175,28 @@ function Workspace({ user }: { user: User }) {
   async function speak(text: string) {
     try {
       setSpeaking(true)
-      const r = await request<{ audio: string }>('/speak', { text: text.slice(0, 2500), language: lang, style: voiceStyle })
       audioRef.current?.pause()
-      const a = new Audio('data:audio/wav;base64,' + r.audio); audioRef.current = a
-      a.onended = () => setSpeaking(false); await a.play()
+      const chars = Array.from(text.replace(/[*`]/g, '').trim())
+      while (chars.length) {
+        let count = Math.min(480, chars.length)
+        if (count < chars.length) {
+          const boundary = chars.slice(0, count).lastIndexOf(' ')
+          if (boundary > 240) count = boundary + 1
+        }
+        const part = chars.splice(0, count).join('').trim()
+        if (!part) continue
+        const r = await request<{ audio: string }>('/speak', { text: part, language: lang, style: voiceStyle })
+        const a = new Audio('data:audio/wav;base64,' + r.audio)
+        audioRef.current = a
+        const finished = new Promise<boolean>((resolve, reject) => {
+          a.onended = () => resolve(true)
+          a.onpause = () => { if (!a.ended) resolve(false) }
+          a.onerror = () => reject(new Error('Audio playback failed'))
+        })
+        await a.play()
+        if (!await finished) break
+      }
+      setSpeaking(false)
     } catch (e) { setSpeaking(false); setError((e as Error).message) }
   }
   const pending = tasks.filter(t => t.status === 'pending')

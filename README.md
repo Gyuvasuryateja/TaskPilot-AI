@@ -7,7 +7,7 @@ TaskPilot is a personal execution workspace for Sarvam AI Hackathon Resolution 0
 - React, TypeScript, Tailwind and responsive dashboard styling
 - FastAPI with Firebase Authentication and per-user Firestore data
 - Sarvam 105B tool calling to create, complete and reschedule tasks
-- Saaras v4 transcription and Bulbul v4 Flash speech in English, Hindi and Telugu
+- Saaras v4 transcription and Bulbul v4 Pro speech in English, Hindi and Telugu
 - Task priorities, deadlines, steps, focus sessions, streaks and seven-day analytics
 - A scheduler that moves missed time slots and creates a daily in-app reminder after 9 AM in the user's timezone
 
@@ -52,6 +52,8 @@ Set the `VITE_FIREBASE_*` values in `frontend/.env` from the Firebase web app co
 Open AI agent and ask, for example, “Plan my hackathon submission for Friday, with steps and a focus slot tomorrow.” The backend sends the request and pending task context to Sarvam. The model selects from the available tools. The backend validates arguments and writes changes to the signed-in user's tasks. Review the resulting task list. Ambiguous requests may prompt clarification.
 
 Use the microphone button to record up to 30 seconds. Choose English, Hindi or Telugu in the header. Review the transcript and send it to the agent. Use Read aloud on an agent response or reminder for Bulbul playback.
+
+Read aloud uses Bulbul v4 Pro exclusively. The Expressive delivery option adds a happy emotion tag. Longer responses are split into requests within the 500-character limit. Pro requires Sarvam account access and the pinned prerelease SDK. There is no Flash fallback.
 
 ## Verification
 
