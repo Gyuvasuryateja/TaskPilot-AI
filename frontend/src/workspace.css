@@ -17,3 +17,7 @@
 .mobile-signout{display:none}
 @media(max-width:800px){.mobile-signout{display:inline-flex}.topbar{gap:8px}.top-actions{margin-left:auto}}
 @media(max-width:480px){.task-tools select{flex:1;min-width:0}.bubble{max-width:96%}}
+.voice-settings{display:flex;align-items:center;flex-wrap:wrap;gap:10px;padding:12px 16px;border-bottom:1px solid #353547;font-size:13px;color:#d9d5ed}
+.voice-settings label{font-weight:600}
+.voice-settings select{background:#242433;color:#eeeaff;border:1px solid #49405f;border-radius:8px;padding:6px 9px}
+.voice-settings span{color:#aaa7be;font-size:12px}

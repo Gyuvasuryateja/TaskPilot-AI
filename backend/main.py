@@ -359,13 +359,25 @@ def transcribe(file: UploadFile = File(...), language: str = Form("en-IN"), uid=
 class SpeechInput(BaseModel):
     text: str = Field(min_length=1, max_length=2500)
     language: Literal["en-IN", "hi-IN", "te-IN"] = "en-IN"
+    style: Literal["calm", "standard", "expressive"] = "standard"
 
 
 @app.post("/speak")
 def speak(data: SpeechInput, uid=Depends(user)):
     try:
+        pace, temperature = {
+            "calm": (0.9, 0.4),
+            "standard": (1.0, 0.6),
+            "expressive": (1.05, 0.8),
+        }[data.style]
+        speaker = {
+            "en-IN": "simran_en_customer",
+            "hi-IN": "simran_hi_assistant",
+            "te-IN": "kavitha_te_conversation",
+        }[data.language]
         response = sarvam().text_to_speech.convert(text=data.text, language_code=data.language,
-                    model="bulbul:v4-flash", speaker="simran_en_customer")
+                    model="bulbul:v4-flash", speaker=speaker, pace=pace, temperature=temperature,
+                    output_audio_codec="wav")
         return {"audio": response.audios[0]}
     except HTTPException:
         raise

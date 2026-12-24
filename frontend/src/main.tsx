@@ -93,6 +93,7 @@ function Workspace({ user }: { user: User }) {
     if (page === 'AI agent' && chatLog.current) chatLog.current.scrollTop = chatLog.current.scrollHeight
   }, [conversation, busy, page])
   const [speaking, setSpeaking] = useState(false); const audioRef = useRef<HTMLAudioElement | null>(null)
+  const [voiceStyle, setVoiceStyle] = useState<'calm' | 'standard' | 'expressive'>('standard')
   const [focusSeconds, setFocusSeconds] = useState(1500); const [running, setRunning] = useState(false)
   const [focusTask, setFocusTask] = useState(''); const endAt = useRef(0); const notified = useRef(new Set<string>())
   const reminderIds = useRef(new Set<string>())
@@ -174,7 +175,7 @@ function Workspace({ user }: { user: User }) {
   async function speak(text: string) {
     try {
       setSpeaking(true)
-      const r = await request<{ audio: string }>('/speak', { text: text.slice(0, 2500), language: lang })
+      const r = await request<{ audio: string }>('/speak', { text: text.slice(0, 2500), language: lang, style: voiceStyle })
       audioRef.current?.pause()
       const a = new Audio('data:audio/wav;base64,' + r.audio); audioRef.current = a
       a.onended = () => setSpeaking(false); await a.play()
@@ -250,7 +251,7 @@ function Workspace({ user }: { user: User }) {
             : taskList([], true)}
         </section></>}
       {page === 'AI agent' && <><div className="heading"><div><div className="eyebrow">SARVAM 105B</div><h1>AI execution agent</h1><p>Ask for a plan, create tasks or reschedule existing work.</p></div></div>
-        <section className="panel agent-panel"><div className="chat-log" ref={chatLog} aria-live="polite">{!conversation.length && <div className="empty"><Sparkles size={28} /><strong>What would you like to accomplish?</strong><span>Choose a prompt to edit before sending.</span>
+        <section className="panel agent-panel"><div className="voice-settings"><label htmlFor="voice-style">Voice delivery</label><select id="voice-style" value={voiceStyle} onChange={e => setVoiceStyle(e.target.value as typeof voiceStyle)}><option value="calm">Calm</option><option value="standard">Standard</option><option value="expressive">Expressive</option></select><span>Bulbul · Read aloud and spoken reminders</span></div><div className="chat-log" ref={chatLog} aria-live="polite">{!conversation.length && <div className="empty"><Sparkles size={28} /><strong>What would you like to accomplish?</strong><span>Choose a prompt to edit before sending.</span>
           <div className="prompt-chips">{['Plan my week', 'Break a project into steps', 'Schedule a focus session'].map(s => <button key={s} onClick={() => { setAgentText(s); composeInput.current?.focus() }}>{s}</button>)}</div></div>}
           {conversation.map((m, i) => <div className={'bubble ' + m.role} key={i}><div className="bubble-label">{m.role === 'agent' ? 'TaskPilot' : 'You'}</div>{m.role === 'agent' ? <ReplyText text={m.text} /> : <p>{m.text}</p>}{m.role === 'agent' && <button className="text-btn" disabled={speaking} onClick={() => void speak(m.text)}><Volume2 size={15} /> Read aloud</button>}</div>)}
           {busy && <div className="muted">Working…</div>}</div>
