@@ -4,6 +4,7 @@ import { onAuthStateChanged, signInWithEmailAndPassword, createUserWithEmailAndP
 import { Activity, ArrowDownRight, ArrowRight, AudioLines, BarChart3, Bell, CalendarDays, Check, CheckCircle2, ChevronDown, ChevronRight, Circle, Clock3, Flame, LayoutDashboard, ListChecks, LogOut, Mic, Pause, Play, Plus, RotateCcw, Send, Sparkles, Target, Timer, Volume2, X, Zap } from 'lucide-react'
 import { auth, configured, request, type Task, type FocusLog, type AgentReply } from './api'
 import './style.css'
+import './workspace.css'
 
 type Page = 'Overview' | 'Tasks' | 'Focus mode' | 'Analytics' | 'AI agent'
 const nav = [
@@ -24,6 +25,27 @@ function streakOf(tasks: Task[]) {
 }
 function Brand() {
   return <div className="brand flex items-center"><div className="brand-mark"><Zap size={23} fill="currentColor" /></div><span>TaskPilot <b>AI</b></span></div>
+}
+function ReplyText({ text }: { text: string }) {
+  const inline = (s: string) => s.split(/(\*\*[^*]+\*\*|`[^`]+`)/g).map((part, i) =>
+    part.startsWith('**') && part.endsWith('**') ? <strong key={i}>{part.slice(2, -2)}</strong> :
+      part.startsWith('`') && part.endsWith('`') ? <code key={i}>{part.slice(1, -1)}</code> : part)
+  const blocks: { kind: 'p' | 'ul' | 'ol' | 'h'; lines: string[] }[] = []
+  for (const line of text.split('\n')) {
+    const trimmed = line.trim()
+    if (!trimmed) continue
+    const bullet = trimmed.match(/^[-*]\s+(.+)$/)
+    const number = trimmed.match(/^\d+\.\s+(.+)$/)
+    const heading = trimmed.match(/^#{1,4}\s+(.+)$/)
+    const kind = bullet ? 'ul' : number ? 'ol' : heading ? 'h' : 'p'
+    const value = bullet?.[1] || number?.[1] || heading?.[1] || trimmed
+    const last = blocks[blocks.length - 1]
+    if ((kind === 'ul' || kind === 'ol') && last?.kind === kind) last.lines.push(value)
+    else blocks.push({ kind, lines: [value] })
+  }
+  return <div className="reply-text">{blocks.map((b, i) => b.kind === 'ul' || b.kind === 'ol'
+    ? React.createElement(b.kind, { key: i }, b.lines.map((s, j) => <li key={j}>{inline(s)}</li>))
+    : b.kind === 'h' ? <h3 key={i}>{inline(b.lines[0])}</h3> : <p key={i}>{inline(b.lines[0])}</p>)}</div>
 }
 function AuthScreen() {
   const [email, setEmail] = useState(''); const [password, setPassword] = useState('')
@@ -64,6 +86,12 @@ function Workspace({ user }: { user: User }) {
   const [recording, setRecording] = useState(false); const recorder = useRef<MediaRecorder | null>(null)
   const [agentText, setAgentText] = useState(''); const [busy, setBusy] = useState(false)
   const [conversation, setConversation] = useState<{ role: string; text: string }[]>([])
+  const [query, setQuery] = useState(''); const [statusFilter, setStatusFilter] = useState<'all' | 'pending' | 'completed'>('all')
+  const [priorityFilter, setPriorityFilter] = useState('all')
+  const chatLog = useRef<HTMLDivElement>(null); const composeInput = useRef<HTMLInputElement>(null)
+  useEffect(() => {
+    if (page === 'AI agent' && chatLog.current) chatLog.current.scrollTop = chatLog.current.scrollHeight
+  }, [conversation, busy, page])
   const [speaking, setSpeaking] = useState(false); const audioRef = useRef<HTMLAudioElement | null>(null)
   const [focusSeconds, setFocusSeconds] = useState(1500); const [running, setRunning] = useState(false)
   const [focusTask, setFocusTask] = useState(''); const endAt = useRef(0); const notified = useRef(new Set<string>())
@@ -157,6 +185,9 @@ function Workspace({ user }: { user: User }) {
   const streak = streakOf(tasks)
   const focusMinutes = Math.round(logs.reduce((s, l) => s + l.seconds, 0) / 60)
   const sorted = [...tasks].sort((a, b) => Number(a.status === 'completed') - Number(b.status === 'completed') || (a.scheduled || a.due || '9999').localeCompare(b.scheduled || b.due || '9999'))
+  const filtered = sorted.filter(t => (statusFilter === 'all' || t.status === statusFilter)
+    && (priorityFilter === 'all' || t.priority === priorityFilter)
+    && (t.title + ' ' + t.steps.join(' ')).toLowerCase().includes(query.trim().toLowerCase()))
   const todayTasks = pending.filter(t => (t.scheduled && day(t.scheduled) === day(new Date())) || (t.due && day(t.due) === day(new Date())))
   const taskList = (list: Task[], detailed = false) => list.length ? <div className="task-list">{list.map(t => <div className="task-row" key={t.id}>
     <button className={'check ' + (t.status === 'completed' ? 'checked' : '')} onClick={() => void toggleTask(t)} aria-label="Toggle task completion">{t.status === 'completed' && <Check size={14} />}</button>
@@ -178,6 +209,7 @@ function Workspace({ user }: { user: User }) {
     <main className="main"><header className="topbar"><div className="crumb">Workspace <ChevronRight size={15} /> <strong>{page}</strong></div>
       <div className="top-actions"><select value={lang} onChange={e => setLang(e.target.value)} aria-label="Voice language"><option value="en-IN">English</option><option value="hi-IN">Hindi</option><option value="te-IN">Telugu</option></select>
       <button className="icon-btn" title="Due today" onClick={() => setNotice(todayTasks.length + ' tasks scheduled or due today')}><Bell size={19} /></button></div>
+      <button className="icon-btn mobile-signout" title="Sign out" aria-label="Sign out" onClick={() => auth && void signOut(auth)}><LogOut size={17} /></button>
     </header>
     <div className="content">
       {error && <div className="error banner">{error}<button onClick={() => setError('')}><X size={16} /></button></div>}
@@ -202,12 +234,27 @@ function Workspace({ user }: { user: User }) {
           </section></div>
       </>}
       {page === 'Tasks' && <><div className="heading"><div><div className="eyebrow">WORK QUEUE</div><h1>Tasks</h1><p>Your plans, steps and priorities.</p></div><button className="primary" onClick={() => setModal(true)}><Plus size={18} /> New task</button></div>
-        <section className="panel">{taskList(sorted, true)}</section></>}
+        <section className="panel">
+          <div className="task-tools">
+            <input aria-label="Search tasks" placeholder="Search tasks or steps…" value={query} onChange={e => setQuery(e.target.value)} />
+            <select aria-label="Filter by status" value={statusFilter} onChange={e => setStatusFilter(e.target.value as typeof statusFilter)}>
+              <option value="all">All statuses</option><option value="pending">Pending</option><option value="completed">Completed</option>
+            </select>
+            <select aria-label="Filter by priority" value={priorityFilter} onChange={e => setPriorityFilter(e.target.value)}>
+              <option value="all">All priorities</option><option value="high">High</option><option value="medium">Medium</option><option value="low">Low</option>
+            </select>
+          </div>
+          <div className="results-label">{filtered.length} of {tasks.length} tasks</div>
+          {filtered.length ? taskList(filtered, true) : tasks.length
+            ? <div className="empty"><strong>No matching tasks</strong><button className="text-btn" onClick={() => { setQuery(''); setStatusFilter('all'); setPriorityFilter('all') }}>Clear filters</button></div>
+            : taskList([], true)}
+        </section></>}
       {page === 'AI agent' && <><div className="heading"><div><div className="eyebrow">SARVAM 105B</div><h1>AI execution agent</h1><p>Ask for a plan, create tasks or reschedule existing work.</p></div></div>
-        <section className="panel agent-panel"><div className="chat-log">{!conversation.length && <div className="empty"><Sparkles size={28} /><strong>What would you like to accomplish?</strong><span>Try “Plan my project submission for Friday.”</span></div>}
-          {conversation.map((m, i) => <div className={'bubble ' + m.role} key={i}><div>{m.role === 'agent' ? 'TaskPilot' : 'You'}</div><p>{m.text}</p>{m.role === 'agent' && <button className="text-btn" disabled={speaking} onClick={() => void speak(m.text)}><Volume2 size={15} /> Read aloud</button>}</div>)}
+        <section className="panel agent-panel"><div className="chat-log" ref={chatLog} aria-live="polite">{!conversation.length && <div className="empty"><Sparkles size={28} /><strong>What would you like to accomplish?</strong><span>Choose a prompt to edit before sending.</span>
+          <div className="prompt-chips">{['Plan my week', 'Break a project into steps', 'Schedule a focus session'].map(s => <button key={s} onClick={() => { setAgentText(s); composeInput.current?.focus() }}>{s}</button>)}</div></div>}
+          {conversation.map((m, i) => <div className={'bubble ' + m.role} key={i}><div className="bubble-label">{m.role === 'agent' ? 'TaskPilot' : 'You'}</div>{m.role === 'agent' ? <ReplyText text={m.text} /> : <p>{m.text}</p>}{m.role === 'agent' && <button className="text-btn" disabled={speaking} onClick={() => void speak(m.text)}><Volume2 size={15} /> Read aloud</button>}</div>)}
           {busy && <div className="muted">Working…</div>}</div>
-          <form className="compose" onSubmit={e => { e.preventDefault(); void send() }}><input value={agentText} onChange={e => setAgentText(e.target.value)} placeholder="Ask TaskPilot to do something…" />
+          <form className="compose" onSubmit={e => { e.preventDefault(); void send() }}><input ref={composeInput} aria-label="Message to TaskPilot" value={agentText} onChange={e => setAgentText(e.target.value)} placeholder="Ask TaskPilot to do something…" />
             <button type="button" className={'icon-btn ' + (recording ? 'recording' : '')} title={recording ? 'Stop recording' : 'Record voice'} onClick={() => void voice()}>{recording ? <AudioLines size={20} /> : <Mic size={20} />}</button>
             <button className="primary" disabled={busy || !agentText.trim()}><Send size={17} /> Send</button></form>
           {recording && <p className="muted">Recording… tap the microphone to stop (up to 30 seconds).</p>}

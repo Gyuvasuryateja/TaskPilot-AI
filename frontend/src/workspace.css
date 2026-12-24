@@ -1,0 +1,19 @@
+.task-tools{display:flex;flex-wrap:wrap;gap:10px;margin-bottom:12px}
+.task-tools input{flex:1 1 210px;min-width:0}
+.task-tools select{flex:0 1 auto}
+.results-label{color:#9396ad;font-size:12px;margin:0 0 10px}
+.steps input{width:16px;height:16px;accent-color:#9077ff;flex-shrink:0}
+.prompt-chips{display:flex;flex-wrap:wrap;justify-content:center;gap:8px;margin-top:8px}
+.prompt-chips button{border:1px solid #49405f;border-radius:20px;padding:6px 11px;color:#d4c9ff;background:#29243a;font-size:12px}
+.prompt-chips button:hover{background:#393052}
+.bubble .reply-text{font-size:14px;text-transform:none;letter-spacing:normal;color:#ddddec;font-weight:400;margin-top:6px;line-height:1.55}
+.reply-text p{white-space:normal;margin:0 0 8px}
+.reply-text h3{font-size:15px;font-weight:700;margin:9px 0 5px}
+.reply-text ul,.reply-text ol{margin:5px 0 10px;padding-left:22px}
+.reply-text ul{list-style:disc}.reply-text ol{list-style:decimal}
+.reply-text li{padding-left:2px;margin:3px 0}
+.reply-text code{background:#151520;border-radius:4px;padding:1px 4px}
+.reply-text strong{color:#f0edff;font-weight:700}
+.mobile-signout{display:none}
+@media(max-width:800px){.mobile-signout{display:inline-flex}.topbar{gap:8px}.top-actions{margin-left:auto}}
+@media(max-width:480px){.task-tools select{flex:1;min-width:0}.bubble{max-width:96%}}
