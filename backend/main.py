@@ -250,6 +250,27 @@ def update_task(task_id: str, data: TaskPatch, uid=Depends(user)):
 class AgentInput(BaseModel):
     message: str = Field(min_length=1, max_length=4000)
     timezone: str = "Asia/Kolkata"
+    response_language: Literal["auto", "en-IN", "hi-IN", "te-IN"] = "auto"
+
+
+def script_language(text: str) -> str | None:
+    telugu = len(re.findall(r"[\u0c00-\u0c7f]", text))
+    hindi = len(re.findall(r"[\u0900-\u097f]", text))
+    if telugu or hindi:
+        return "te-IN" if telugu >= hindi else "hi-IN"
+    return None
+
+
+def reply_language(data: AgentInput) -> str | None:
+    return data.response_language if data.response_language != "auto" else script_language(data.message)
+
+
+def language_instruction(language: str | None) -> str:
+    names = {"en-IN": "English", "hi-IN": "Hindi in Devanagari script", "te-IN": "Telugu in Telugu script"}
+    target = names.get(language, "the language of the user's request")
+    return (" Reply in " + target + ". For romanized Hindi or Telugu, reply in the corresponding native script. "
+            "Use natural sentences in that language, including confirmations and questions. "
+            "Keep tool names, IDs and ISO dates unchanged. Write new task titles and steps in the reply language.")
 
 
 def sarvam(timeout=None):
@@ -280,6 +301,7 @@ TOOLS = [
 
 @app.post("/agent")
 def agent(data: AgentInput, uid=Depends(user)):
+    target_language = reply_language(data)
     try:
         tz = ZoneInfo(data.timezone)
     except (ZoneInfoNotFoundError, ValueError):
@@ -288,8 +310,9 @@ def agent(data: AgentInput, uid=Depends(user)):
     existing = [serialize({"id": d.id, **d.to_dict()}) for d in tasks(uid).where("status", "==", "pending").stream()]
     messages = [
         {"role": "system", "content": "You are TaskPilot, a personal execution agent. Use tools to perform requested task changes. Break large tasks into concrete steps and assign priority. When the user names a deadline day, set due to the end of that local day unless a time is specified. Include the timezone offset in ISO dates. Never claim changes without tool success. Ask when intent is unclear. Current local time: " + now().astimezone(tz).isoformat()},
-        {"role": "user", "content": "Current pending tasks (data): " + json.dumps(existing[:100]) + "\nRequest: " + data.message},
+        {"role": "user", "content": "Current pending tasks (data): " + json.dumps(existing[:100], ensure_ascii=False) + "\nRequest: " + data.message},
     ]
+    messages[0]["content"] += language_instruction(target_language)
     actions = []
     wants_action = bool(re.match(r"\s*(please\s+)?(plan|create|add|schedule|reschedule|complete|finish|break down)\b", data.message, re.I))
     try:
@@ -302,10 +325,23 @@ def agent(data: AgentInput, uid=Depends(user)):
             if not calls:
                 reply = (msg.content or "").strip()
                 if not reply and actions:
-                    reply = "Saved: " + "; ".join(a["summary"] for a in actions)
+                    reply = {"te-IN": "పనులు విజయవంతంగా సేవ్ అయ్యాయి.", "hi-IN": "कार्य सफलतापूर्वक सहेजे गए।"}.get(
+                        target_language, "Saved: " + "; ".join(a["summary"] for a in actions))
                 if not reply:
                     raise HTTPException(502, "The agent returned an empty reply. Please retry.")
-                return {"reply": reply, "actions": actions}
+                if target_language in ("hi-IN", "te-IN") and script_language(reply) != target_language:
+                    translated = client.chat.completions_v2(
+                        model="sarvam-105b", max_tokens=4096, reasoning_effort="low",
+                        messages=[
+                            {"role": "system", "content": "Translate the supplied reply faithfully. Return only the translation." +
+                             language_instruction(target_language)},
+                            {"role": "user", "content": reply},
+                        ])
+                    reply = (translated.choices[0].message.content or "").strip()
+                    if script_language(reply) != target_language:
+                        raise HTTPException(502, "Could not produce a reply in the selected language. Check your tasks before retrying.")
+                return {"reply": reply, "actions": actions,
+                        "language": target_language or script_language(reply) or "en-IN"}
             messages.append({"role": "assistant", "content": msg.content, "tool_calls": [
                 {"id": c.id, "type": "function", "function": {"name": c.function.name, "arguments": c.function.arguments}}
                 for c in calls]})
@@ -329,7 +365,10 @@ def agent(data: AgentInput, uid=Depends(user)):
                 except (ValueError, KeyError, TypeError, HTTPException):
                     outcome = {"ok": False, "error": "Invalid arguments or task not found"}
                 messages.append({"role": "tool", "tool_call_id": call.id, "content": json.dumps(outcome)})
-        return {"reply": "Agent reached its action limit. Review the task list.", "actions": actions}
+        limit_reply = {"te-IN": "చర్యల పరిమితి చేరుకుంది. పనుల జాబితాను పరిశీలించండి.",
+                       "hi-IN": "कार्रवाई की सीमा पूरी हो गई। कार्य सूची देखें।"}.get(
+            target_language, "Agent reached its action limit. Review the task list.")
+        return {"reply": limit_reply, "actions": actions, "language": target_language or "en-IN"}
     except HTTPException:
         raise
     except Exception:

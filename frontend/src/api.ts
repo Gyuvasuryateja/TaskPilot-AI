@@ -29,4 +29,4 @@ export type Task = {
   created: string; completed: string | null; reschedules: number
 }
 export type FocusLog = { seconds: number; created: string }
-export type AgentReply = { reply: string; actions: { tool: string; id: string }[] }
+export type AgentReply = { reply: string; language?: 'en-IN' | 'hi-IN' | 'te-IN'; actions: { tool: string; id: string }[] }

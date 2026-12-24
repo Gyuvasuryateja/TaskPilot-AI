@@ -85,7 +85,8 @@ function Workspace({ user }: { user: User }) {
   const [notice, setNotice] = useState(''); const [lang, setLang] = useState('en-IN')
   const [recording, setRecording] = useState(false); const recorder = useRef<MediaRecorder | null>(null)
   const [agentText, setAgentText] = useState(''); const [busy, setBusy] = useState(false)
-  const [conversation, setConversation] = useState<{ role: string; text: string }[]>([])
+  const [responseLanguage, setResponseLanguage] = useState('auto')
+  const [conversation, setConversation] = useState<{ role: string; text: string; language?: string }[]>([])
   const [query, setQuery] = useState(''); const [statusFilter, setStatusFilter] = useState<'all' | 'pending' | 'completed'>('all')
   const [priorityFilter, setPriorityFilter] = useState('all')
   const chatLog = useRef<HTMLDivElement>(null); const composeInput = useRef<HTMLInputElement>(null)
@@ -148,8 +149,8 @@ function Workspace({ user }: { user: User }) {
     setAgentText(''); setPage('AI agent'); setBusy(true); setError('')
     setConversation(c => [...c, { role: 'user', text }])
     try {
-      const r = await request<AgentReply>('/agent', { message: text, timezone: zone })
-      setConversation(c => [...c, { role: 'agent', text: r.reply || 'Task actions completed.' }])
+      const r = await request<AgentReply>('/agent', { message: text, timezone: zone, response_language: responseLanguage })
+      setConversation(c => [...c, { role: 'agent', text: r.reply || 'Task actions completed.', language: r.language }])
       await refresh()
     } catch (e) { setError((e as Error).message); await refresh() }
     finally { setBusy(false) }
@@ -172,7 +173,7 @@ function Workspace({ user }: { user: User }) {
       window.setTimeout(() => { if (r.state === 'recording') { r.stop(); setRecording(false) } }, 30000)
     } catch { setError('Microphone unavailable. Allow microphone access in your browser.') }
   }
-  async function speak(text: string) {
+  async function speak(text: string, speechLanguage = lang) {
     try {
       setSpeaking(true)
       audioRef.current?.pause()
@@ -185,7 +186,7 @@ function Workspace({ user }: { user: User }) {
         }
         const part = chars.splice(0, count).join('').trim()
         if (!part) continue
-        const r = await request<{ audio: string }>('/speak', { text: part, language: lang, style: voiceStyle })
+        const r = await request<{ audio: string }>('/speak', { text: part, language: speechLanguage, style: voiceStyle })
         const a = new Audio('data:audio/wav;base64,' + r.audio)
         audioRef.current = a
         const finished = new Promise<boolean>((resolve, reject) => {
@@ -269,9 +270,9 @@ function Workspace({ user }: { user: User }) {
             : taskList([], true)}
         </section></>}
       {page === 'AI agent' && <><div className="heading"><div><div className="eyebrow">SARVAM 105B</div><h1>AI execution agent</h1><p>Ask for a plan, create tasks or reschedule existing work.</p></div></div>
-        <section className="panel agent-panel"><div className="voice-settings"><label htmlFor="voice-style">Voice delivery</label><select id="voice-style" value={voiceStyle} onChange={e => setVoiceStyle(e.target.value as typeof voiceStyle)}><option value="calm">Calm</option><option value="standard">Standard</option><option value="expressive">Expressive</option></select><span>Bulbul · Read aloud and spoken reminders</span></div><div className="chat-log" ref={chatLog} aria-live="polite">{!conversation.length && <div className="empty"><Sparkles size={28} /><strong>What would you like to accomplish?</strong><span>Choose a prompt to edit before sending.</span>
+        <section className="panel agent-panel"><div className="voice-settings"><label htmlFor="reply-language">Reply language</label><select id="reply-language" value={responseLanguage} onChange={e => setResponseLanguage(e.target.value)}><option value="auto">Auto-detect</option><option value="en-IN">English</option><option value="hi-IN">Hindi</option><option value="te-IN">Telugu</option></select><label htmlFor="voice-style">Voice delivery</label><select id="voice-style" value={voiceStyle} onChange={e => setVoiceStyle(e.target.value as typeof voiceStyle)}><option value="calm">Calm</option><option value="standard">Standard</option><option value="expressive">Expressive</option></select><span>Bulbul · Read aloud and spoken reminders</span></div><div className="chat-log" ref={chatLog} aria-live="polite">{!conversation.length && <div className="empty"><Sparkles size={28} /><strong>What would you like to accomplish?</strong><span>Choose a prompt to edit before sending.</span>
           <div className="prompt-chips">{['Plan my week', 'Break a project into steps', 'Schedule a focus session'].map(s => <button key={s} onClick={() => { setAgentText(s); composeInput.current?.focus() }}>{s}</button>)}</div></div>}
-          {conversation.map((m, i) => <div className={'bubble ' + m.role} key={i}><div className="bubble-label">{m.role === 'agent' ? 'TaskPilot' : 'You'}</div>{m.role === 'agent' ? <ReplyText text={m.text} /> : <p>{m.text}</p>}{m.role === 'agent' && <button className="text-btn" disabled={speaking} onClick={() => void speak(m.text)}><Volume2 size={15} /> Read aloud</button>}</div>)}
+          {conversation.map((m, i) => <div className={'bubble ' + m.role} key={i}><div className="bubble-label">{m.role === 'agent' ? 'TaskPilot' : 'You'}</div>{m.role === 'agent' ? <ReplyText text={m.text} /> : <p>{m.text}</p>}{m.role === 'agent' && <button className="text-btn" disabled={speaking} onClick={() => void speak(m.text, m.language || lang)}><Volume2 size={15} /> Read aloud</button>}</div>)}
           {busy && <div className="muted">Working…</div>}</div>
           <form className="compose" onSubmit={e => { e.preventDefault(); void send() }}><input ref={composeInput} aria-label="Message to TaskPilot" value={agentText} onChange={e => setAgentText(e.target.value)} placeholder="Ask TaskPilot to do something…" />
             <button type="button" className={'icon-btn ' + (recording ? 'recording' : '')} title={recording ? 'Stop recording' : 'Record voice'} onClick={() => void voice()}>{recording ? <AudioLines size={20} /> : <Mic size={20} />}</button>
