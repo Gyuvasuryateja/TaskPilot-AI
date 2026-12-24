@@ -1,0 +1,105 @@
+# TaskPilot AI
+
+TaskPilot is a personal execution workspace for Sarvam AI Hackathon Resolution 05. It turns natural-language and voice requests into persisted tasks, actionable steps and scheduled work.
+
+## Features
+
+- React, TypeScript, Tailwind and responsive dashboard styling
+- FastAPI with Firebase Authentication and per-user Firestore data
+- Sarvam 105B tool calling to create, complete and reschedule tasks
+- Saaras v4 transcription and Bulbul v4 Flash speech in English, Hindi and Telugu
+- Task priorities, deadlines, steps, focus sessions, streaks and seven-day analytics
+- A scheduler that moves missed time slots and creates a daily in-app reminder after 9 AM in the user's timezone
+
+All dashboard metrics come from stored user activity. A new account starts empty. Voice recordings are sent to Sarvam only after the user stops recording. Spoken reminders are played on request.
+
+## Prerequisites
+
+Python 3.11 or newer, Node.js 20 or newer, a Sarvam API key and a Firebase project are required. Sarvam requests may consume credits.
+
+In the Firebase console, enable Email/Password under Authentication and create a Firestore database. Register a web app and copy its configuration. Obtain a service account JSON for the backend using the Firebase console. Keep the JSON and Sarvam key out of Git. The backend accesses Firestore with the Admin SDK. Do not enable public database access.
+
+## Local setup
+
+From the project root, create the backend environment.
+
+```powershell
+cd backend
+python -m venv .venv
+./.venv/Scripts/python.exe -m pip install -r requirements.txt
+Copy-Item .env.example .env
+```
+
+Fill in `backend/.env` with `SARVAM_API_KEY`, `FIREBASE_PROJECT_ID`, and `FIREBASE_CREDENTIALS_JSON`. The last value is the service account JSON as a single line. Alternatively, use Google Application Default Credentials with permission to access the Firebase project. If a root `.env` already contains `SARVAM_API_KEY`, the backend reads it as a fallback. Set `FRONTEND_ORIGIN=http://localhost:5173`.
+
+```powershell
+./.venv/Scripts/python.exe -m uvicorn main:app --reload --port 8000
+```
+
+In a second terminal, from the project root
+
+```powershell
+cd frontend
+Copy-Item .env.example .env
+npm ci
+npm run dev
+```
+
+Set the `VITE_FIREBASE_*` values in `frontend/.env` from the Firebase web app configuration and `VITE_API_URL=http://localhost:8000`. Restart Vite after editing environment variables. Open http://localhost:5173 and create an account. Microphone recording requires localhost or HTTPS and browser permission.
+
+## Using the agent
+
+Open AI agent and ask, for example, “Plan my hackathon submission for Friday, with steps and a focus slot tomorrow.” The backend sends the request and pending task context to Sarvam. The model selects from the available tools. The backend validates arguments and writes changes to the signed-in user's tasks. Review the resulting task list. Ambiguous requests may prompt clarification.
+
+Use the microphone button to record up to 30 seconds. Choose English, Hindi or Telugu in the header. Review the transcript and send it to the agent. Use Read aloud on an agent response or reminder for Bulbul playback.
+
+## Verification
+
+```powershell
+cd frontend
+npm run build
+```
+
+With backend dependencies installed and a valid key configured, run the opt-in live Sarvam smoke test from `backend`
+
+```powershell
+./.venv/Scripts/python.exe smoke_sarvam.py
+```
+
+It makes real, billable 105B tool-calling, Bulbul and Saaras requests for all three languages. It does not write to Firestore. For end-to-end verification, sign in, create a task through the agent, complete a step, run a focus session, refresh analytics and try voice input. Check the daily reminder after 9 AM local time.
+
+## Deployment
+
+### Render
+
+Create a web service from the repository using `render.yaml` or set the root directory to `backend`. Build with `pip install -r requirements.txt` and start with `uvicorn main:app --host 0.0.0.0 --port $PORT`. Set `SARVAM_API_KEY`, `FIREBASE_PROJECT_ID`, `FIREBASE_CREDENTIALS_JSON` and `FRONTEND_ORIGIN` in Render's environment settings. Use the deployed Vercel origin for the last value. The health endpoint is `/health`.
+
+The in-process scheduler runs every minute while the service is awake. Free instances can sleep, so reminders and rescheduling may be delayed until the service wakes. For reliable unattended scheduling, use an always-on instance or a separately scheduled worker. Reminders are stored in the app inbox and displayed when the app is open. Email and push delivery are not included.
+
+### Vercel
+
+Import the repository with root directory `frontend`, framework Vite and output directory `dist`. Set `VITE_API_URL` to the Render service URL and all `VITE_FIREBASE_*` values to the Firebase web app configuration. Add the Vercel domain to Firebase Authentication's authorized domains. Redeploy after changing build-time variables.
+
+## Demo walkthrough
+
+1. Sign in and show the empty workspace.
+2. Ask the agent to plan a project with a deadline and verify the created steps.
+3. Record a command in Hindi or Telugu, review the transcript and send it.
+4. Complete a task and run Focus mode.
+5. Open Analytics and play an agent response aloud.
+
+Record this flow with your screen recorder after configuring Firebase and deploying. No prerecorded demo or synthetic account data is bundled.
+
+## Project layout
+
+```text
+backend/       FastAPI, agent tools, scheduler, speech and live smoke test
+frontend/      React dashboard and Firebase sign-in
+render.yaml    Render service definition
+```
+
+## API references
+
+- [Sarvam chat completions](https://docs.sarvam.ai/api/token-factory/chat-completions)
+- [Saaras speech to text](https://docs.sarvam.ai/api/api-guides-tutorials/speech-to-text/overview)
+- [Bulbul text to speech](https://docs.sarvam.ai/api/api-guides-tutorials/text-to-speech/overview)

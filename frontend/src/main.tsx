@@ -1,0 +1,266 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { createRoot } from 'react-dom/client'
+import { onAuthStateChanged, signInWithEmailAndPassword, createUserWithEmailAndPassword, signOut, type User } from 'firebase/auth'
+import { Activity, ArrowDownRight, ArrowRight, AudioLines, BarChart3, Bell, CalendarDays, Check, CheckCircle2, ChevronDown, ChevronRight, Circle, Clock3, Flame, LayoutDashboard, ListChecks, LogOut, Mic, Pause, Play, Plus, RotateCcw, Send, Sparkles, Target, Timer, Volume2, X, Zap } from 'lucide-react'
+import { auth, configured, request, type Task, type FocusLog, type AgentReply } from './api'
+import './style.css'
+
+type Page = 'Overview' | 'Tasks' | 'Focus mode' | 'Analytics' | 'AI agent'
+const nav = [
+  { name: 'Overview' as Page, icon: LayoutDashboard }, { name: 'Tasks' as Page, icon: ListChecks },
+  { name: 'Focus mode' as Page, icon: Timer }, { name: 'Analytics' as Page, icon: BarChart3 },
+  { name: 'AI agent' as Page, icon: Sparkles },
+]
+const day = (v: string | Date) => new Date(v).toLocaleDateString()
+const dateText = (v: string | null) => v ? new Date(v).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : 'Unscheduled'
+const zone = Intl.DateTimeFormat().resolvedOptions().timeZone
+function streakOf(tasks: Task[]) {
+  const days = new Set(tasks.filter(t => t.completed).map(t => day(t.completed!)))
+  const d = new Date()
+  if (!days.has(day(d))) d.setDate(d.getDate() - 1)
+  let n = 0
+  while (days.has(day(d))) { n++; d.setDate(d.getDate() - 1) }
+  return n
+}
+function Brand() {
+  return <div className="brand flex items-center"><div className="brand-mark"><Zap size={23} fill="currentColor" /></div><span>TaskPilot <b>AI</b></span></div>
+}
+function AuthScreen() {
+  const [email, setEmail] = useState(''); const [password, setPassword] = useState('')
+  const [register, setRegister] = useState(false); const [error, setError] = useState(''); const [busy, setBusy] = useState(false)
+  async function submit(e: React.FormEvent) {
+    e.preventDefault()
+    if (!auth) return
+    setBusy(true); setError('')
+    try { await (register ? createUserWithEmailAndPassword(auth, email, password) : signInWithEmailAndPassword(auth, email, password)) }
+    catch { setError('Unable to sign in. Check your details and Firebase configuration.') }
+    finally { setBusy(false) }
+  }
+  return <main className="auth-screen"><div className="auth-card"><Brand /><div className="eyebrow">PERSONAL EXECUTION WORKSPACE</div>
+    <h1>{register ? 'Create your workspace' : 'Welcome to TaskPilot'}</h1>
+    <p>Turn your intentions into a clear plan of action.</p>
+    {!configured && <div className="notice">Configure the Firebase values in frontend/.env to enable sign in. See README.</div>}
+    <form onSubmit={submit}><label>Email<input type="email" required value={email} onChange={e => setEmail(e.target.value)} placeholder="you@example.com" /></label>
+      <label>Password<input type="password" required minLength={6} value={password} onChange={e => setPassword(e.target.value)} placeholder="Your password" /></label>
+      {error && <div className="error">{error}</div>}
+      <button className="primary" disabled={!configured || busy}>{busy ? 'Please wait…' : register ? 'Create account' : 'Sign in'} <ArrowRight size={16} /></button>
+    </form><button className="text-btn" onClick={() => setRegister(!register)}>{register ? 'Already registered? Sign in' : 'New here? Create an account'}</button>
+  </div></main>
+}
+function App() {
+  const [user, setUser] = useState<User | null>(null); const [loading, setLoading] = useState(true)
+  useEffect(() => {
+    if (!auth) { setLoading(false); return }
+    return onAuthStateChanged(auth, u => { setUser(u); setLoading(false) })
+  }, [])
+  if (loading) return <div className="auth-screen">Loading workspace…</div>
+  return user ? <Workspace key={user.uid} user={user} /> : <AuthScreen />
+}
+function Workspace({ user }: { user: User }) {
+  const [page, setPage] = useState<Page>('Overview'); const [tasks, setTasks] = useState<Task[]>([])
+  const [logs, setLogs] = useState<FocusLog[]>([]); const [error, setError] = useState('')
+  const [loaded, setLoaded] = useState(false); const [modal, setModal] = useState(false)
+  const [notice, setNotice] = useState(''); const [lang, setLang] = useState('en-IN')
+  const [recording, setRecording] = useState(false); const recorder = useRef<MediaRecorder | null>(null)
+  const [agentText, setAgentText] = useState(''); const [busy, setBusy] = useState(false)
+  const [conversation, setConversation] = useState<{ role: string; text: string }[]>([])
+  const [speaking, setSpeaking] = useState(false); const audioRef = useRef<HTMLAudioElement | null>(null)
+  const [focusSeconds, setFocusSeconds] = useState(1500); const [running, setRunning] = useState(false)
+  const [focusTask, setFocusTask] = useState(''); const endAt = useRef(0); const notified = useRef(new Set<string>())
+  const reminderIds = useRef(new Set<string>())
+  const refresh = useCallback(async () => {
+    try {
+      const [t, l] = await Promise.all([request<Task[]>('/tasks'), request<FocusLog[]>('/activity')])
+      setTasks(t); setLogs(l); setLoaded(true)
+      const reminders = await request<{ id: string; message: string }[]>('/reminders')
+      for (const reminder of reminders) {
+        if (!reminderIds.current.has(reminder.id)) {
+          reminderIds.current.add(reminder.id)
+          if (reminder.id === new Date().getFullYear() + '-' + String(new Date().getMonth() + 1).padStart(2, '0') + '-' + String(new Date().getDate()).padStart(2, '0')) setNotice(reminder.message)
+        }
+      }
+      const today = new Date()
+      for (const task of t) {
+        if (task.status === 'pending' && task.due && day(task.due) === day(today) && !notified.current.has(task.id)) {
+          notified.current.add(task.id); setNotice('Due today · ' + task.title)
+        }
+      }
+    } catch (e) { setError((e as Error).message); setLoaded(true) }
+  }, [])
+  useEffect(() => {
+    void request('/sync', { timezone: zone }).then(refresh).catch(e => setError(e.message))
+    const id = window.setInterval(() => void refresh(), 60000)
+    return () => clearInterval(id)
+  }, [refresh])
+  useEffect(() => { if (!notice) return; const id = setTimeout(() => setNotice(''), 6000); return () => clearTimeout(id) }, [notice])
+  useEffect(() => {
+    if (!running) return
+    const id = window.setInterval(() => {
+      const remaining = Math.max(0, Math.ceil((endAt.current - Date.now()) / 1000))
+      setFocusSeconds(remaining)
+      if (!remaining) {
+        setRunning(false); setNotice('Focus session complete!')
+        void request('/focus', { seconds: 1500, task_id: focusTask || null }).then(refresh).catch(e => setError(e.message))
+      }
+    }, 250)
+    return () => clearInterval(id)
+  }, [running, refresh, focusTask])
+  async function toggleTask(t: Task) {
+    try { await request('/tasks/' + t.id, { status: t.status === 'pending' ? 'completed' : 'pending' }, 'PATCH'); await refresh() }
+    catch (e) { setError((e as Error).message) }
+  }
+  async function step(t: Task, index: number) {
+    const done = t.steps_done.includes(index) ? t.steps_done.filter(i => i !== index) : [...t.steps_done, index]
+    try { await request('/tasks/' + t.id, { steps_done: done }, 'PATCH'); await refresh() }
+    catch (e) { setError((e as Error).message) }
+  }
+  async function send(text = agentText) {
+    if (!text.trim() || busy) return
+    setAgentText(''); setPage('AI agent'); setBusy(true); setError('')
+    setConversation(c => [...c, { role: 'user', text }])
+    try {
+      const r = await request<AgentReply>('/agent', { message: text, timezone: zone })
+      setConversation(c => [...c, { role: 'agent', text: r.reply || 'Task actions completed.' }])
+      await refresh()
+    } catch (e) { setError((e as Error).message); await refresh() }
+    finally { setBusy(false) }
+  }
+  async function voice() {
+    if (recording) { recorder.current?.stop(); setRecording(false); return }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
+      const r = new MediaRecorder(stream); const chunks: Blob[] = []; recorder.current = r
+      r.ondataavailable = e => { if (e.data.size) chunks.push(e.data) }
+      r.onstop = async () => {
+        stream.getTracks().forEach(t => t.stop()); setBusy(true)
+        try {
+          const data = new FormData(); data.append('file', new Blob(chunks, { type: r.mimeType.split(';')[0] }), r.mimeType.includes('mp4') ? 'recording.m4a' : 'recording.webm'); data.append('language', lang)
+          const result = await request<{ text: string }>('/transcribe', data)
+          setAgentText(result.text); setPage('AI agent')
+        } catch (e) { setError((e as Error).message) } finally { setBusy(false) }
+      }
+      r.start(); setRecording(true)
+      window.setTimeout(() => { if (r.state === 'recording') { r.stop(); setRecording(false) } }, 30000)
+    } catch { setError('Microphone unavailable. Allow microphone access in your browser.') }
+  }
+  async function speak(text: string) {
+    try {
+      setSpeaking(true)
+      const r = await request<{ audio: string }>('/speak', { text: text.slice(0, 2500), language: lang })
+      audioRef.current?.pause()
+      const a = new Audio('data:audio/wav;base64,' + r.audio); audioRef.current = a
+      a.onended = () => setSpeaking(false); await a.play()
+    } catch (e) { setSpeaking(false); setError((e as Error).message) }
+  }
+  const pending = tasks.filter(t => t.status === 'pending')
+  const completed = tasks.filter(t => t.status === 'completed')
+  const streak = streakOf(tasks)
+  const focusMinutes = Math.round(logs.reduce((s, l) => s + l.seconds, 0) / 60)
+  const sorted = [...tasks].sort((a, b) => Number(a.status === 'completed') - Number(b.status === 'completed') || (a.scheduled || a.due || '9999').localeCompare(b.scheduled || b.due || '9999'))
+  const todayTasks = pending.filter(t => (t.scheduled && day(t.scheduled) === day(new Date())) || (t.due && day(t.due) === day(new Date())))
+  const taskList = (list: Task[], detailed = false) => list.length ? <div className="task-list">{list.map(t => <div className="task-row" key={t.id}>
+    <button className={'check ' + (t.status === 'completed' ? 'checked' : '')} onClick={() => void toggleTask(t)} aria-label="Toggle task completion">{t.status === 'completed' && <Check size={14} />}</button>
+    <div className="task-body"><strong className={t.status === 'completed' ? 'struck' : ''}>{t.title}</strong>
+      <span><Clock3 size={13} /> {dateText(t.scheduled || t.due)} {t.reschedules > 0 && ' · Rescheduled ' + t.reschedules + '×'}</span>
+      {detailed && t.steps.length > 0 && <div className="steps">{t.steps.map((s, i) => <label key={i}><input type="checkbox" checked={t.steps_done.includes(i)} onChange={() => void step(t, i)} />{s}</label>)}</div>}
+    </div><span className={'pill ' + t.priority}>{t.priority}</span>
+  </div>)}</div> : <div className="empty"><ListChecks size={24} /><strong>No tasks here yet</strong><span>Create a task or ask the agent to plan one.</span></div>
+  function toggleFocus() {
+    if (!focusSeconds) setFocusSeconds(1500)
+    if (!running) endAt.current = Date.now() + (focusSeconds || 1500) * 1000
+    setRunning(!running)
+  }
+  return <div className="shell">
+    <aside className="sidebar"><Brand /><div className="side-label">WORKSPACE</div>
+      <nav>{nav.map(({ name, icon: Icon }) => <button key={name} className={page === name ? 'nav active' : 'nav'} onClick={() => setPage(name)}><Icon size={19} />{name}{page === name && <ChevronRight className="nav-arrow" size={15} />}</button>)}</nav>
+      <div className="side-bottom"><div className="avatar">{(user.email || 'U')[0].toUpperCase()}</div><div className="user-info"><strong>My workspace</strong><span>{user.email}</span></div><button className="icon-btn" title="Sign out" onClick={() => auth && void signOut(auth)}><LogOut size={17} /></button></div>
+    </aside>
+    <main className="main"><header className="topbar"><div className="crumb">Workspace <ChevronRight size={15} /> <strong>{page}</strong></div>
+      <div className="top-actions"><select value={lang} onChange={e => setLang(e.target.value)} aria-label="Voice language"><option value="en-IN">English</option><option value="hi-IN">Hindi</option><option value="te-IN">Telugu</option></select>
+      <button className="icon-btn" title="Due today" onClick={() => setNotice(todayTasks.length + ' tasks scheduled or due today')}><Bell size={19} /></button></div>
+    </header>
+    <div className="content">
+      {error && <div className="error banner">{error}<button onClick={() => setError('')}><X size={16} /></button></div>}
+      {notice && <div className="toast">{notice} <button title="Read reminder aloud" onClick={() => void speak(notice)}><Volume2 size={15} /></button></div>}
+      {page === 'Overview' && <>
+        <div className="heading"><div><div className="eyebrow"><span className="dot" /> EXECUTION OVERVIEW</div><h1>Your command center</h1><p>Plan clearly. Focus deeply. Get things done.</p></div>
+          <button className="primary" onClick={() => setModal(true)}><Plus size={18} /> New task</button></div>
+        <section className="hero"><div className="hero-content"><div className="hero-tag"><Sparkles size={14} /> SARVAM AI AGENT</div>
+          <h2>From intention to execution.</h2><p>Tell your agent what you need to accomplish. It can plan, prioritize and schedule your work.</p>
+          <button className="hero-btn" onClick={() => setPage('AI agent')}>Open AI agent <ArrowRight size={17} /></button></div>
+          <div className="hero-art" aria-hidden="true"><div className="orbit orbit1" /><div className="orbit orbit2" /><div className="orbit orbit3" /><div className="art-core"><Zap size={42} fill="currentColor" /></div><i className="satellite" /></div>
+        </section>
+        <div className="section-label"><h2>Performance snapshot</h2><span>All time</span></div>
+        <div className="stats">
+          {[{ icon: CheckCircle2, name: 'Completed', value: completed.length, color: 'mint' }, { icon: ListChecks, name: 'Pending', value: pending.length, color: 'violet' },
+            { icon: Flame, name: 'Current streak', value: streak + ' days', color: 'amber' }, { icon: Timer, name: 'Focus time', value: focusMinutes + ' min', color: 'blue' }].map(({ icon: Icon, name, value, color }) =>
+            <div className="stat" key={name}><div className={'stat-icon ' + color}><Icon size={20} /></div><span>{name}</span><strong>{loaded ? value : '—'}</strong></div>)}
+        </div>
+        <div className="lower-grid"><section className="panel"><div className="panel-head"><div><div className="eyebrow">WORK QUEUE</div><h2>Upcoming tasks</h2></div><button className="text-btn" onClick={() => setPage('Tasks')}>View all <ArrowRight size={15} /></button></div>{taskList(sorted.slice(0, 5))}</section>
+          <section className="panel"><div className="panel-head"><div><div className="eyebrow">TODAY</div><h2>Schedule</h2></div><CalendarDays size={20} /></div>
+            {todayTasks.length ? todayTasks.map(t => <div className="schedule-item" key={t.id}><span className="schedule-line" /><div><strong>{t.title}</strong><span>{dateText(t.scheduled || t.due)}</span></div></div>) : <div className="empty"><CalendarDays size={24} /><strong>Nothing scheduled today</strong><span>Ask the agent to schedule your work.</span></div>}
+          </section></div>
+      </>}
+      {page === 'Tasks' && <><div className="heading"><div><div className="eyebrow">WORK QUEUE</div><h1>Tasks</h1><p>Your plans, steps and priorities.</p></div><button className="primary" onClick={() => setModal(true)}><Plus size={18} /> New task</button></div>
+        <section className="panel">{taskList(sorted, true)}</section></>}
+      {page === 'AI agent' && <><div className="heading"><div><div className="eyebrow">SARVAM 105B</div><h1>AI execution agent</h1><p>Ask for a plan, create tasks or reschedule existing work.</p></div></div>
+        <section className="panel agent-panel"><div className="chat-log">{!conversation.length && <div className="empty"><Sparkles size={28} /><strong>What would you like to accomplish?</strong><span>Try “Plan my project submission for Friday.”</span></div>}
+          {conversation.map((m, i) => <div className={'bubble ' + m.role} key={i}><div>{m.role === 'agent' ? 'TaskPilot' : 'You'}</div><p>{m.text}</p>{m.role === 'agent' && <button className="text-btn" disabled={speaking} onClick={() => void speak(m.text)}><Volume2 size={15} /> Read aloud</button>}</div>)}
+          {busy && <div className="muted">Working…</div>}</div>
+          <form className="compose" onSubmit={e => { e.preventDefault(); void send() }}><input value={agentText} onChange={e => setAgentText(e.target.value)} placeholder="Ask TaskPilot to do something…" />
+            <button type="button" className={'icon-btn ' + (recording ? 'recording' : '')} title={recording ? 'Stop recording' : 'Record voice'} onClick={() => void voice()}>{recording ? <AudioLines size={20} /> : <Mic size={20} />}</button>
+            <button className="primary" disabled={busy || !agentText.trim()}><Send size={17} /> Send</button></form>
+          {recording && <p className="muted">Recording… tap the microphone to stop (up to 30 seconds).</p>}
+        </section></>}
+      {page === 'Focus mode' && <><div className="heading"><div><div className="eyebrow">DEEP WORK</div><h1>Focus mode</h1><p>One task. One focused interval.</p></div></div>
+        <section className="panel focus-panel"><div className="timer-ring"><Timer size={24} /><strong>{String(Math.floor(focusSeconds / 60)).padStart(2, '0')}:{String(focusSeconds % 60).padStart(2, '0')}</strong><span>FOCUS SESSION</span></div>
+          <select disabled={running} value={focusTask} onChange={e => setFocusTask(e.target.value)}><option value="">Choose a task (optional)</option>{pending.map(t => <option key={t.id} value={t.id}>{t.title}</option>)}</select>
+          <div className="button-row"><button className="primary" onClick={toggleFocus}>{running ? <Pause size={17} /> : <Play size={17} />}{running ? 'Pause' : 'Start focus'}</button>
+            <button className="secondary" onClick={() => { setRunning(false); setFocusSeconds(1500) }}><RotateCcw size={17} /> Reset</button></div>
+        </section></>}
+      {page === 'Analytics' && <Analytics tasks={tasks} logs={logs} streak={streak} />}
+    </div></main>
+    {modal && <TaskModal close={() => setModal(false)} saved={refresh} />}
+  </div>
+}
+
+function TaskModal({ close, saved }: { close: () => void; saved: () => Promise<void> }) {
+  const [title, setTitle] = useState(''); const [priority, setPriority] = useState('medium')
+  const [due, setDue] = useState(''); const [scheduled, setScheduled] = useState('')
+  const [error, setError] = useState(''); const [busy, setBusy] = useState(false)
+  async function submit(e: React.FormEvent) {
+    e.preventDefault(); setBusy(true); setError('')
+    try {
+      await request('/tasks', { title, priority, due: due ? new Date(due).toISOString() : null, scheduled: scheduled ? new Date(scheduled).toISOString() : null })
+      await saved(); close()
+    } catch (e) { setError((e as Error).message) } finally { setBusy(false) }
+  }
+  return <div className="overlay" onMouseDown={close}><div className="modal" role="dialog" aria-modal="true" aria-label="New task" onMouseDown={e => e.stopPropagation()}>
+    <div className="panel-head"><div><div className="eyebrow">WORK QUEUE</div><h2>Create a task</h2></div><button className="icon-btn" onClick={close}><X size={18} /></button></div>
+    <form onSubmit={submit}><label>Task name<input autoFocus required maxLength={200} value={title} onChange={e => setTitle(e.target.value)} placeholder="What needs to get done?" /></label>
+      <label>Priority<select value={priority} onChange={e => setPriority(e.target.value)}><option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option></select></label>
+      <label>Deadline<input type="datetime-local" value={due} onChange={e => setDue(e.target.value)} /></label>
+      <label>Schedule<input type="datetime-local" value={scheduled} onChange={e => setScheduled(e.target.value)} /></label>
+      {error && <div className="error">{error}</div>}<button className="primary" disabled={busy}><Plus size={17} /> Create task</button>
+    </form></div></div>
+}
+function Analytics({ tasks, logs, streak }: { tasks: Task[]; logs: FocusLog[]; streak: number }) {
+  const days = useMemo(() => Array.from({ length: 7 }, (_, i) => {
+    const d = new Date(); d.setDate(d.getDate() - 6 + i)
+    return { label: d.toLocaleDateString([], { weekday: 'short' }), count: tasks.filter(t => t.completed && day(t.completed) === day(d)).length }
+  }), [tasks])
+  const complete = tasks.filter(t => t.status === 'completed').length
+  const max = Math.max(1, ...days.map(d => d.count))
+  return <><div className="heading"><div><div className="eyebrow">PERFORMANCE</div><h1>Productivity analytics</h1><p>See how your work is progressing.</p></div></div>
+    <div className="stats">{[{ icon: Target, name: 'Completion rate', value: (tasks.length ? Math.round(complete / tasks.length * 100) : 0) + '%', color: 'mint' },
+      { icon: CheckCircle2, name: 'Completed', value: complete, color: 'violet' }, { icon: Flame, name: 'Current streak', value: streak + ' days', color: 'amber' },
+      { icon: Timer, name: 'Focus minutes', value: Math.round(logs.reduce((s, l) => s + l.seconds, 0) / 60), color: 'blue' }].map(({ icon: Icon, name, value, color }) =>
+      <div className="stat" key={name}><div className={'stat-icon ' + color}><Icon size={20} /></div><span>{name}</span><strong>{value}</strong></div>)}</div>
+    <section className="panel"><div className="panel-head"><div><div className="eyebrow">LAST 7 DAYS</div><h2>Completed tasks</h2></div><BarChart3 size={20} /></div>
+      <div className="chart">{days.map((d, i) => <div className="bar-col" key={i}><span>{d.count}</span><div className="bar" style={{ height: (d.count / max * 150) + 'px' }} /><small>{d.label}</small></div>)}</div>
+    </section>
+    <section className="panel" style={{ marginTop: 16 }}><div className="eyebrow">SCHEDULING</div><h2>Missed focus slots</h2>
+      <p>{tasks.reduce((n, t) => n + (t.reschedules || 0), 0)} automatically rescheduled slots. A slot is counted when it remains pending 25 minutes after its start.</p>
+    </section></>
+}
+createRoot(document.getElementById('root')!).render(<App />)

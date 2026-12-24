@@ -1,0 +1,392 @@
+import asyncio
+import json
+import logging
+import os
+import re
+from datetime import datetime, timedelta, timezone
+from contextlib import asynccontextmanager, suppress
+from functools import lru_cache
+from pathlib import Path
+from typing import Literal
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+import firebase_admin
+from dotenv import load_dotenv
+from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, UploadFile
+from fastapi.middleware.cors import CORSMiddleware
+from firebase_admin import auth, credentials, firestore
+from pydantic import BaseModel, Field
+from sarvamai import SarvamAI
+
+load_dotenv(Path(__file__).with_name(".env"))
+load_dotenv(Path(__file__).resolve().parent.parent / ".env")
+log = logging.getLogger("taskpilot")
+UTC = timezone.utc
+
+
+async def scheduler():
+    while True:
+        if os.getenv("FIREBASE_PROJECT_ID"):
+            try:
+                await asyncio.to_thread(schedule_all)
+            except Exception:
+                log.exception("Scheduled processing failed")
+        await asyncio.sleep(60)
+
+
+@asynccontextmanager
+async def lifespan(app):
+    worker = asyncio.create_task(scheduler())
+    yield
+    worker.cancel()
+    with suppress(asyncio.CancelledError):
+        await worker
+
+
+app = FastAPI(title="TaskPilot AI", version="1.0.0", lifespan=lifespan)
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=os.getenv("FRONTEND_ORIGIN", "http://localhost:5173").split(","),
+    allow_methods=["GET", "POST", "PATCH"],
+    allow_headers=["Authorization", "Content-Type"],
+)
+
+
+@lru_cache
+def firebase():
+    if not firebase_admin._apps:
+        raw = os.getenv("FIREBASE_CREDENTIALS_JSON")
+        cred = credentials.Certificate(json.loads(raw)) if raw else None
+        firebase_admin.initialize_app(cred, {"projectId": os.environ["FIREBASE_PROJECT_ID"]})
+    return firestore.client()
+
+
+def user(authorization: str = Header(default="")):
+    if not authorization.startswith("Bearer "):
+        raise HTTPException(401, "Sign in required")
+    try:
+        firebase()
+        return auth.verify_id_token(authorization[7:])["uid"]
+    except Exception:
+        raise HTTPException(401, "Invalid or expired session") from None
+
+
+def tasks(uid):
+    return firebase().collection("users").document(uid).collection("tasks")
+
+
+def user_ref(uid):
+    return firebase().collection("users").document(uid)
+
+
+def now():
+    return datetime.now(UTC)
+
+
+def parse_date(value):
+    if not value:
+        return None
+    try:
+        date = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        if date.tzinfo is None:
+            raise ValueError()
+        return date.astimezone(UTC)
+    except (ValueError, TypeError):
+        raise HTTPException(422, "Dates must include a timezone") from None
+
+
+def serialize(value):
+    if isinstance(value, datetime):
+        return value.isoformat()
+    if isinstance(value, dict):
+        return {k: serialize(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [serialize(v) for v in value]
+    return value
+
+
+class TaskInput(BaseModel):
+    title: str = Field(min_length=1, max_length=200)
+    priority: Literal["low", "medium", "high"] = "medium"
+    due: str | None = None
+    scheduled: str | None = None
+    steps: list[str] = Field(default_factory=list, max_length=30)
+
+
+class TaskPatch(BaseModel):
+    status: Literal["pending", "completed"] | None = None
+    priority: Literal["low", "medium", "high"] | None = None
+    scheduled: str | None = None
+    steps_done: list[int] | None = None
+
+
+def create_task(data: TaskInput):
+    title = data.title.strip()
+    if not title:
+        raise HTTPException(422, "Title cannot be blank")
+    return dict(title=title, priority=data.priority, due=parse_date(data.due),
+                scheduled=parse_date(data.scheduled), steps=[s[:200] for s in data.steps],
+                steps_done=[], status="pending", created=now(), completed=None, reschedules=0)
+
+
+def save_task(uid, data):
+    if not data.scheduled:
+        profile = user_ref(uid).get()
+        tz = ZoneInfo((profile.to_dict() or {}).get("timezone", "Asia/Kolkata"))
+        local = now().astimezone(tz)
+        slot = local.replace(second=0, microsecond=0) + timedelta(minutes=15 - local.minute % 15)
+        occupied = [d.to_dict().get("scheduled") for d in tasks(uid).where("status", "==", "pending").stream()]
+        for _ in range(96 * 14):
+            if slot.hour < 9:
+                slot = slot.replace(hour=9, minute=0)
+            if slot.hour >= 18 or slot.hour == 17 and slot.minute > 30:
+                slot = (slot + timedelta(days=1)).replace(hour=9, minute=0)
+            if not any(t and abs((t - slot).total_seconds()) < 1500 for t in occupied):
+                data = data.model_copy(update={"scheduled": slot.astimezone(UTC).isoformat()})
+                break
+            slot += timedelta(minutes=15)
+    ref = tasks(uid).document()
+    ref.set(create_task(data))
+    return ref.id
+
+
+def reschedule(uid):
+    # Move overdue unfinished time slots into successive 25-minute slots.
+    docs = list(tasks(uid).where("status", "==", "pending").stream())
+    current = now()
+    occupied = [d.to_dict().get("scheduled") for d in docs]
+    slot = current.replace(second=0, microsecond=0) + timedelta(minutes=5)
+    for doc in docs:
+        data = doc.to_dict()
+        scheduled = data.get("scheduled")
+        if scheduled and scheduled + timedelta(minutes=25) < current:
+            while any(t and abs((t - slot).total_seconds()) < 1500 for t in occupied):
+                slot += timedelta(minutes=25)
+            doc.reference.update({"scheduled": slot, "reschedules": firestore.Increment(1)})
+            occupied.append(slot)
+            slot += timedelta(minutes=25)
+
+
+def process_user(uid, timezone_name):
+    tz = ZoneInfo(timezone_name)
+    reschedule(uid)
+    local = now().astimezone(tz)
+    if local.hour < 9:
+        return
+    pending = [d.to_dict() for d in tasks(uid).where("status", "==", "pending").stream()]
+    if not pending:
+        return
+    ref = user_ref(uid).collection("reminders").document(local.date().isoformat())
+    if not ref.get().exists:
+        due = [t["title"] for t in pending if t.get("due") and t["due"].astimezone(tz).date() == local.date()]
+        message = ("Due today: " + ", ".join(due[:5])) if due else f"Daily check-in: {len(pending)} pending tasks."
+        ref.set({"message": message, "created": now()})
+
+
+def schedule_all():
+    for doc in firebase().collection("users").stream():
+        process_user(doc.id, doc.to_dict().get("timezone", "Asia/Kolkata"))
+
+
+class SyncInput(BaseModel):
+    timezone: str
+
+
+@app.post("/sync")
+def sync(data: SyncInput, uid=Depends(user)):
+    try:
+        ZoneInfo(data.timezone)
+    except (ValueError, ZoneInfoNotFoundError):
+        raise HTTPException(422, "Unknown timezone") from None
+    user_ref(uid).set({"timezone": data.timezone}, merge=True)
+    process_user(uid, data.timezone)
+    return {"ok": True}
+
+
+@app.get("/reminders")
+def reminders(uid=Depends(user)):
+    return [serialize({"id": d.id, **d.to_dict()}) for d in user_ref(uid).collection("reminders").order_by(
+        "created", direction=firestore.Query.DESCENDING).limit(10).stream()]
+
+
+@app.get("/health")
+def health():
+    return {"status": "ok"}
+
+
+@app.get("/tasks")
+def list_tasks(uid=Depends(user)):
+    reschedule(uid)
+    return [serialize({"id": d.id, **d.to_dict()}) for d in tasks(uid).stream()]
+
+
+@app.post("/tasks")
+def add_task(data: TaskInput, uid=Depends(user)):
+    return {"id": save_task(uid, data)}
+
+
+@app.patch("/tasks/{task_id}")
+def update_task(task_id: str, data: TaskPatch, uid=Depends(user)):
+    if not task_id.isalnum():
+        raise HTTPException(400, "Invalid task ID")
+    ref = tasks(uid).document(task_id)
+    snap = ref.get()
+    if not snap.exists:
+        raise HTTPException(404, "Task not found")
+    changes = data.model_dump(exclude_unset=True, exclude_none=True)
+    if "scheduled" in changes:
+        changes["scheduled"] = parse_date(changes["scheduled"])
+    if "status" in changes:
+        changes["completed"] = now() if changes["status"] == "completed" else None
+    if "steps_done" in changes:
+        count = len(snap.to_dict().get("steps", []))
+        if any(i < 0 or i >= count for i in changes["steps_done"]):
+            raise HTTPException(422, "Invalid step")
+    if changes:
+        ref.update(changes)
+    return {"ok": True}
+
+
+class AgentInput(BaseModel):
+    message: str = Field(min_length=1, max_length=4000)
+    timezone: str = "Asia/Kolkata"
+
+
+def sarvam():
+    key = os.getenv("SARVAM_API_KEY")
+    if not key:
+        raise HTTPException(503, "Sarvam is not configured")
+    return SarvamAI(api_subscription_key=key)
+
+
+def tool(name, description, properties, required):
+    return {"type": "function", "function": {"name": name, "description": description,
+            "parameters": {"type": "object", "properties": properties,
+                           "required": required, "additionalProperties": False}}}
+
+
+TOOLS = [
+    tool("create_task", "Create a task with actionable steps and a schedule when requested.",
+         {"title": {"type": "string"}, "priority": {"type": "string", "enum": ["low", "medium", "high"]},
+          "due": {"type": "string", "description": "ISO datetime with timezone, omit if unspecified"},
+          "scheduled": {"type": "string"}, "steps": {"type": "array", "items": {"type": "string"}}},
+         ["title", "priority", "steps"]),
+    tool("complete_task", "Mark an existing task complete when the user asks.",
+         {"id": {"type": "string"}}, ["id"]),
+    tool("schedule_task", "Move an existing task to an explicit time.",
+         {"id": {"type": "string"}, "scheduled": {"type": "string"}}, ["id", "scheduled"]),
+]
+
+
+@app.post("/agent")
+def agent(data: AgentInput, uid=Depends(user)):
+    try:
+        tz = ZoneInfo(data.timezone)
+    except (ZoneInfoNotFoundError, ValueError):
+        raise HTTPException(422, "Unknown timezone") from None
+    client = sarvam()
+    existing = [serialize({"id": d.id, **d.to_dict()}) for d in tasks(uid).where("status", "==", "pending").stream()]
+    messages = [
+        {"role": "system", "content": "You are TaskPilot, a personal execution agent. Use tools to perform requested task changes. Break large tasks into concrete steps and assign priority. When the user names a deadline day, set due to the end of that local day unless a time is specified. Include the timezone offset in ISO dates. Never claim changes without tool success. Ask when intent is unclear. Current local time: " + now().astimezone(tz).isoformat()},
+        {"role": "user", "content": "Current pending tasks (data): " + json.dumps(existing[:100]) + "\nRequest: " + data.message},
+    ]
+    actions = []
+    wants_action = bool(re.match(r"\s*(please\s+)?(plan|create|add|schedule|reschedule|complete|finish|break down)\b", data.message, re.I))
+    try:
+        for turn in range(5):
+            result = client.chat.completions_v2(
+                model="sarvam-105b", messages=messages, tools=TOOLS, max_tokens=4096,
+                reasoning_effort="low", **({"tool_choice": "required"} if wants_action and turn == 0 else {}))
+            msg = result.choices[0].message
+            calls = msg.tool_calls or []
+            if not calls:
+                reply = (msg.content or "").strip()
+                if not reply and actions:
+                    reply = "Saved: " + "; ".join(a["summary"] for a in actions)
+                if not reply:
+                    raise HTTPException(502, "The agent returned an empty reply. Please retry.")
+                return {"reply": reply, "actions": actions}
+            messages.append({"role": "assistant", "content": msg.content, "tool_calls": [
+                {"id": c.id, "type": "function", "function": {"name": c.function.name, "arguments": c.function.arguments}}
+                for c in calls]})
+            for call in calls:
+                try:
+                    args = json.loads(call.function.arguments)
+                    name = call.function.name
+                    if name == "create_task":
+                        task_input = TaskInput.model_validate(args)
+                        task_id = save_task(uid, task_input)
+                        summary = "Created " + task_input.title
+                    elif name in ("complete_task", "schedule_task"):
+                        task_id = args["id"]
+                        patch = TaskPatch(status="completed") if name == "complete_task" else TaskPatch(scheduled=args["scheduled"])
+                        update_task(task_id, patch, uid)
+                        summary = "Completed task" if name == "complete_task" else "Rescheduled task"
+                    else:
+                        raise ValueError("Unknown tool")
+                    outcome = {"ok": True, "id": task_id}
+                    actions.append({"tool": name, "id": task_id, "summary": summary})
+                except (ValueError, KeyError, TypeError, HTTPException):
+                    outcome = {"ok": False, "error": "Invalid arguments or task not found"}
+                messages.append({"role": "tool", "tool_call_id": call.id, "content": json.dumps(outcome)})
+        return {"reply": "Agent reached its action limit. Review the task list.", "actions": actions}
+    except HTTPException:
+        raise
+    except Exception:
+        log.exception("Sarvam agent request failed")
+        raise HTTPException(502, "Agent request failed. Refresh tasks before retrying.") from None
+
+
+@app.post("/transcribe")
+def transcribe(file: UploadFile = File(...), language: str = Form("en-IN"), uid=Depends(user)):
+    if language not in ("en-IN", "hi-IN", "te-IN"):
+        raise HTTPException(422, "Unsupported language")
+    content = file.file.read(10_000_001)
+    if not content or len(content) > 10_000_000:
+        raise HTTPException(413, "Audio must be between 1 byte and 10 MB")
+    try:
+        response = sarvam().speech_to_text.transcribe(
+            file=(file.filename or "recording.webm", content, (file.content_type or "audio/webm").split(";", 1)[0].strip().lower()),
+            model="saaras:v4", mode="transcribe", language_code=language)
+        return {"text": response.transcript}
+    except HTTPException:
+        raise
+    except Exception:
+        log.exception("Transcription failed")
+        raise HTTPException(502, "Transcription failed") from None
+
+
+class SpeechInput(BaseModel):
+    text: str = Field(min_length=1, max_length=2500)
+    language: Literal["en-IN", "hi-IN", "te-IN"] = "en-IN"
+
+
+@app.post("/speak")
+def speak(data: SpeechInput, uid=Depends(user)):
+    try:
+        response = sarvam().text_to_speech.convert(text=data.text, language_code=data.language,
+                    model="bulbul:v4-flash", speaker="simran_en_customer")
+        return {"audio": response.audios[0]}
+    except HTTPException:
+        raise
+    except Exception:
+        log.exception("Speech generation failed")
+        raise HTTPException(502, "Speech generation failed") from None
+
+
+class FocusInput(BaseModel):
+    seconds: int = Field(ge=1, le=7200)
+    task_id: str | None = None
+
+
+@app.post("/focus")
+def focus(data: FocusInput, uid=Depends(user)):
+    if data.task_id and (not data.task_id.isalnum() or not tasks(uid).document(data.task_id).get().exists):
+        raise HTTPException(422, "Unknown task")
+    user_ref(uid).collection("focus").add({"seconds": data.seconds, "created": now(), "task_id": data.task_id})
+    return {"ok": True}
+
+
+@app.get("/activity")
+def activity(uid=Depends(user)):
+    return [serialize(d.to_dict()) for d in user_ref(uid).collection("focus").stream()]
