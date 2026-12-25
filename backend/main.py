@@ -129,22 +129,32 @@ def create_task(data: TaskInput):
                 steps_done=[], status="pending", created=now(), completed=None, reschedules=0)
 
 
+def next_focus_slot(start, occupied, tz):
+    """Find a free 25-minute slot during the user's working hours."""
+    slot = start.astimezone(tz).replace(second=0, microsecond=0)
+    if slot < start:
+        slot += timedelta(minutes=1)
+    slot += timedelta(minutes=(-slot.minute) % 15)
+    for _ in range(96 * 14):
+        if slot.hour < 9:
+            slot = slot.replace(hour=9, minute=0)
+        if slot.hour > 17 or (slot.hour == 17 and slot.minute > 30):
+            slot = (slot + timedelta(days=1)).replace(hour=9, minute=0)
+        if not any(t and abs((t - slot).total_seconds()) < 1500 for t in occupied):
+            return slot.astimezone(UTC)
+        slot += timedelta(minutes=15)
+    return None
+
+
 def save_task(uid, data):
     if not data.scheduled:
         profile = user_ref(uid).get()
         tz = ZoneInfo((profile.to_dict() or {}).get("timezone", "Asia/Kolkata"))
-        local = now().astimezone(tz)
-        slot = local.replace(second=0, microsecond=0) + timedelta(minutes=15 - local.minute % 15)
         occupied = [d.to_dict().get("scheduled") for d in tasks(uid).where("status", "==", "pending").stream()]
-        for _ in range(96 * 14):
-            if slot.hour < 9:
-                slot = slot.replace(hour=9, minute=0)
-            if slot.hour >= 18 or slot.hour == 17 and slot.minute > 30:
-                slot = (slot + timedelta(days=1)).replace(hour=9, minute=0)
-            if not any(t and abs((t - slot).total_seconds()) < 1500 for t in occupied):
-                data = data.model_copy(update={"scheduled": slot.astimezone(UTC).isoformat()})
-                break
-            slot += timedelta(minutes=15)
+        slot = next_focus_slot(now() + timedelta(minutes=1), occupied, tz)
+        if slot is None:
+            raise HTTPException(409, "No free focus slot found in the next two weeks. Choose a schedule manually.")
+        data = data.model_copy(update={"scheduled": slot.isoformat()})
     ref = tasks(uid).document()
     ref.set(create_task(data))
     return ref.id
@@ -155,16 +165,17 @@ def reschedule(uid):
     docs = list(tasks(uid).where("status", "==", "pending").stream())
     current = now()
     occupied = [d.to_dict().get("scheduled") for d in docs]
-    slot = current.replace(second=0, microsecond=0) + timedelta(minutes=5)
+    profile = user_ref(uid).get()
+    tz = ZoneInfo((profile.to_dict() or {}).get("timezone", "Asia/Kolkata"))
     for doc in docs:
         data = doc.to_dict()
         scheduled = data.get("scheduled")
         if scheduled and scheduled + timedelta(minutes=25) < current:
-            while any(t and abs((t - slot).total_seconds()) < 1500 for t in occupied):
-                slot += timedelta(minutes=25)
+            slot = next_focus_slot(current + timedelta(minutes=5), occupied, tz)
+            if slot is None:
+                continue
             doc.reference.update({"scheduled": slot, "reschedules": firestore.Increment(1)})
             occupied.append(slot)
-            slot += timedelta(minutes=25)
 
 
 def process_user(uid, timezone_name):
@@ -185,7 +196,10 @@ def process_user(uid, timezone_name):
 
 def schedule_all():
     for doc in firebase().collection("users").stream():
-        process_user(doc.id, doc.to_dict().get("timezone", "Asia/Kolkata"))
+        try:
+            process_user(doc.id, doc.to_dict().get("timezone", "Asia/Kolkata"))
+        except Exception:
+            log.exception("Scheduled processing failed for a workspace")
 
 
 class SyncInput(BaseModel):

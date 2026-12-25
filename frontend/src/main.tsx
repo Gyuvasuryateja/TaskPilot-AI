@@ -108,9 +108,16 @@ function Workspace({ user }: { user: User }) {
   const reminderIds = useRef(new Set<string>())
   const refresh = useCallback(async () => {
     try {
-      const [t, l] = await Promise.all([request<Task[]>('/tasks'), request<FocusLog[]>('/activity')])
-      setTasks(t); setLogs(l); setLoaded(true)
-      const reminders = await request<{ id: string; message: string }[]>('/reminders')
+      const [taskResult, logResult, reminderResult] = await Promise.allSettled([
+        request<Task[]>('/tasks'), request<FocusLog[]>('/activity'),
+        request<{ id: string; message: string }[]>('/reminders'),
+      ])
+      setLoaded(true)
+      if (taskResult.status === 'fulfilled') setTasks(taskResult.value)
+      if (logResult.status === 'fulfilled') setLogs(logResult.value)
+      const failed = [taskResult, logResult, reminderResult].find(r => r.status === 'rejected')
+      if (failed?.status === 'rejected') setError(failed.reason instanceof Error ? failed.reason.message : 'Workspace refresh failed.')
+      const reminders = reminderResult.status === 'fulfilled' ? reminderResult.value : []
       for (const reminder of reminders) {
         if (!reminderIds.current.has(reminder.id)) {
           reminderIds.current.add(reminder.id)
@@ -118,7 +125,7 @@ function Workspace({ user }: { user: User }) {
         }
       }
       const today = new Date()
-      for (const task of t) {
+      for (const task of taskResult.status === 'fulfilled' ? taskResult.value : []) {
         if (task.status === 'pending' && task.due && day(task.due) === day(today) && !notified.current.has(task.id)) {
           notified.current.add(task.id); setNotice('Due today · ' + task.title)
         }
@@ -126,7 +133,7 @@ function Workspace({ user }: { user: User }) {
     } catch (e) { setError((e as Error).message); setLoaded(true) }
   }, [])
   useEffect(() => {
-    void request('/sync', { timezone: zone }).then(refresh).catch(e => setError(e.message))
+    void request('/sync', { timezone: zone }).catch(e => setError(e.message)).finally(refresh)
     const id = window.setInterval(() => void refresh(), 60000)
     return () => clearInterval(id)
   }, [refresh])
@@ -160,7 +167,11 @@ function Workspace({ user }: { user: User }) {
       const r = await request<AgentReply>('/agent', { message: text, timezone: zone, response_language: responseLanguage })
       setConversation(c => [...c, { role: 'agent', text: r.reply || 'Task actions completed.', language: r.language }])
       await refresh()
-    } catch (e) { setError((e as Error).message); await refresh() }
+    } catch (e) {
+      setError((e as Error).message)
+      setAgentText(current => current || text)
+      await refresh()
+    }
     finally { setBusy(false) }
   }
   async function voice() {
@@ -259,6 +270,7 @@ function Workspace({ user }: { user: User }) {
     <button className={'check ' + (t.status === 'completed' ? 'checked' : '')} onClick={() => void toggleTask(t)} aria-label="Toggle task completion">{t.status === 'completed' && <Check size={14} />}</button>
     <div className="task-body"><strong className={t.status === 'completed' ? 'struck' : ''}>{t.title}</strong>
       <span><Clock3 size={13} /> {dateText(t.scheduled || t.due)} {t.reschedules > 0 && ' · Rescheduled ' + t.reschedules + '×'}</span>
+      {detailed && t.due && t.scheduled && <span>Deadline · {dateText(t.due)}</span>}
       {detailed && t.steps.length > 0 && <div className="steps">{t.steps.map((s, i) => <label key={i}><input type="checkbox" checked={t.steps_done.includes(i)} onChange={() => void step(t, i)} />{s}</label>)}</div>}
     </div><span className={'pill ' + t.priority}>{t.priority}</span>
     {detailed && t.status === 'pending' && <div>
@@ -270,6 +282,7 @@ function Workspace({ user }: { user: User }) {
     </div>}
   </div>)}</div> : <div className="empty"><ListChecks size={24} /><strong>No tasks here yet</strong><span>Create a task or ask the agent to plan one.</span></div>
   function toggleFocus() {
+    if (running) setFocusSeconds(Math.max(0, Math.ceil((endAt.current - Date.now()) / 1000)))
     if (!focusSeconds) setFocusSeconds(1500)
     if (!running) endAt.current = Date.now() + (focusSeconds || 1500) * 1000
     setRunning(!running)
@@ -364,7 +377,7 @@ function Workspace({ user }: { user: User }) {
         </section></>}
       {page === 'Focus mode' && <><div className="heading"><div><div className="eyebrow">DEEP WORK</div><h1>Focus mode</h1><p>One task. One focused interval.</p></div></div>
         <section className="panel focus-panel"><div className="timer-ring"><Timer size={24} /><strong>{String(Math.floor(focusSeconds / 60)).padStart(2, '0')}:{String(focusSeconds % 60).padStart(2, '0')}</strong><span>FOCUS SESSION</span></div>
-          <select disabled={running} value={focusTask} onChange={e => setFocusTask(e.target.value)}><option value="">Choose a task (optional)</option>{pending.map(t => <option key={t.id} value={t.id}>{t.title}</option>)}</select>
+          <select disabled={running || focusSeconds < 1500} value={focusTask} onChange={e => setFocusTask(e.target.value)}><option value="">Choose a task (optional)</option>{pending.map(t => <option key={t.id} value={t.id}>{t.title}</option>)}</select>
           <div className="button-row"><button className="primary" onClick={toggleFocus}>{running ? <Pause size={17} /> : <Play size={17} />}{running ? 'Pause' : 'Start focus'}</button>
             <button className="secondary" onClick={() => { setRunning(false); setFocusSeconds(1500) }}><RotateCcw size={17} /> Reset</button></div>
         </section></>}
