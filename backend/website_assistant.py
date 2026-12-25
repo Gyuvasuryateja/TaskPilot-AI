@@ -1,16 +1,17 @@
-"""Explain the public content of user-supplied webpages."""
+"""Explain public webpages with a bounded background job."""
 import json
 import logging
 import os
 from datetime import datetime, timedelta, timezone
-from urllib.parse import urlsplit, urlunsplit
+from urllib.parse import urlsplit
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
 from pydantic import BaseModel, Field
 
 from youtube_assistant import LANGUAGES
 
 log = logging.getLogger("taskpilot")
+JOB_SECONDS = 120
 
 
 class WebsiteInput(BaseModel):
@@ -30,48 +31,77 @@ def page_key(value: str):
         raise HTTPException(422, "Enter a complete public website URL, starting with https://.") from None
 
 
+def parse_result(interaction, urls):
+    if str(interaction.status).lower() != "completed":
+        raise ValueError("Analysis did not complete")
+    retrieved = set()
+    for step in interaction.steps or []:
+        if getattr(step, "type", None) == "url_context_result" and not getattr(step, "is_error", False):
+            for item in step.result or []:
+                if item.status == "success" and item.url:
+                    try:
+                        retrieved.add(page_key(item.url))
+                    except HTTPException:
+                        pass
+    sources = [url for url in urls if page_key(url) in retrieved]
+    return (interaction.output_text or "").strip(), sources
+
+
 def create_website_router(user, user_ref, matches_script):
     router = APIRouter(prefix="/website", tags=["Website Assistant"])
 
-    def client():
-        key = os.getenv("GEMINI_API_KEY")
-        if not key:
-            raise HTTPException(503, "Website analysis requires GEMINI_API_KEY on the backend.")
-        from google import genai
-        return genai.Client(api_key=key)
+    def run_job(ref, urls, language):
+        api = None
+        try:
+            from google import genai
+            api = genai.Client(api_key=os.environ["GEMINI_API_KEY"])
+            prompt = (
+                "Use URL context to read only the public pages in this list: " + json.dumps(urls) +
+                ". Explain their purpose, main features, intended audience, practical use cases and "
+                "how a visitor would use them. Give a concise overview and concrete examples supported "
+                "by the pages. Clearly state what is unknown or unavailable. Do not claim to inspect "
+                "other pages. Write entirely in " + LANGUAGES[language] +
+                " using its native script where applicable. Use plain text, short headings and bullets."
+            )
+            interaction = api.interactions.create(
+                model=os.getenv("GEMINI_VIDEO_MODEL", "gemini-3.8-flash"),
+                input=prompt, tools=[{"type": "url_context"}], timeout=90,
+            )
+            answer, sources = parse_result(interaction, urls)
+            if not sources or not answer:
+                ref.update({"status": "failed", "error": "Gemini could not read the supplied public pages. Try another URL."})
+                return
+            if language != "en-IN" and not matches_script(answer, language):
+                ref.update({"status": "failed", "error": "The explanation was not in the selected language. Please retry."})
+                return
+            ref.update({"status": "completed", "answer": answer, "sources": sources,
+                        "unavailable": [url for url in urls if url not in sources]})
+        except Exception as exc:
+            log.warning("Website analysis failed: %s", type(exc).__name__)
+            try:
+                ref.update({"status": "failed", "error": "Website analysis failed or timed out. Please try again."})
+            except Exception:
+                log.warning("Could not record website analysis failure")
+        finally:
+            if api is not None:
+                api.close()
 
     @router.post("/start")
-    def start(data: WebsiteInput, uid=Depends(user)):
+    def start(data: WebsiteInput, background: BackgroundTasks, uid=Depends(user)):
         if data.language not in LANGUAGES:
             raise HTTPException(422, "Unsupported explanation language.")
+        if not os.getenv("GEMINI_API_KEY"):
+            raise HTTPException(503, "Website analysis is not configured on the backend.")
         urls = list(dict.fromkeys(u.strip() for u in data.urls))
         for url in urls:
             if len(url) > 2048:
                 raise HTTPException(422, "Website URL is too long.")
             page_key(url)
-        api = client()
-        prompt = (
-            "Use URL context to read only the public pages in this list: " + json.dumps(urls) +
-            ". Explain their purpose, main features, intended audience, practical use cases and "
-            "how a visitor would use them. Give a concise overview and concrete examples supported "
-            "by the pages. Clearly state what is unknown or unavailable. Do not claim to inspect "
-            "other pages. Write entirely in " + LANGUAGES[data.language] +
-            " using its native script where applicable. Use plain text, short headings and bullets."
-        )
-        try:
-            interaction = api.interactions.create(
-                model=os.getenv("GEMINI_VIDEO_MODEL", "gemini-3.8-flash"),
-                input=prompt, tools=[{"type": "url_context"}], background=True, store=True,
-            )
-            ref = user_ref(uid).collection("website_jobs").document()
-            ref.set({"interaction_id": interaction.id, "urls": urls, "language": data.language,
-                     "created": datetime.now(timezone.utc)})
-            return {"job_id": ref.id}
-        except Exception as exc:
-            log.warning("Website analysis start failed: %s", type(exc).__name__)
-            raise HTTPException(502, "Website analysis could not start. Please retry.") from None
-        finally:
-            api.close()
+        ref = user_ref(uid).collection("website_jobs").document()
+        ref.set({"status": "processing", "language": data.language,
+                 "created": datetime.now(timezone.utc)})
+        background.add_task(run_job, ref, urls, data.language)
+        return {"job_id": ref.id}
 
     @router.get("/{job_id}")
     def status(job_id: str, uid=Depends(user)):
@@ -80,43 +110,13 @@ def create_website_router(user, user_ref, matches_script):
         if not doc.exists:
             raise HTTPException(404, "Website analysis job not found.")
         job = doc.to_dict()
-        if datetime.now(timezone.utc) - job["created"] > timedelta(hours=2):
-            ref.delete()
-            raise HTTPException(410, "Website analysis expired. Start again.")
-        api = client()
-        try:
-            result = api.interactions.get(job["interaction_id"])
-            state = str(result.status).lower()
-            if state in ("failed", "cancelled", "incomplete", "requires_action", "budget_exceeded"):
-                ref.delete()
-                raise HTTPException(502, "Website analysis failed. Try again with a public page.")
-            if state != "completed":
-                return {"status": "processing"}
-            retrieved = set()
-            for step in result.steps or []:
-                if getattr(step, "type", None) == "url_context_result" and not getattr(step, "is_error", False):
-                    for item in step.result or []:
-                        if item.status == "success" and item.url:
-                            try:
-                                retrieved.add(page_key(item.url))
-                            except HTTPException:
-                                pass
-            sources = [url for url in job["urls"] if page_key(url) in retrieved]
-            answer = (result.output_text or "").strip()
-            ref.delete()
-            if not sources or not answer:
-                raise HTTPException(422, "Gemini could not read the supplied public pages. Try another URL.")
-            if job["language"] != "en-IN" and not matches_script(answer, job["language"]):
-                raise HTTPException(502, "The explanation was not in the selected language. Please retry.")
-            return {"status": "completed", "answer": answer, "sources": sources,
-                    "unavailable": [url for url in job["urls"] if url not in sources],
-                    "language": job["language"]}
-        except HTTPException:
-            raise
-        except Exception as exc:
-            log.warning("Website analysis status failed: %s", type(exc).__name__)
-            raise HTTPException(502, "Could not check website analysis. Please retry.") from None
-        finally:
-            api.close()
+        state = job.get("status")
+        if state == "failed":
+            raise HTTPException(502, job.get("error", "Website analysis failed."))
+        if state == "completed":
+            return {k: job[k] for k in ("status", "answer", "sources", "unavailable", "language")}
+        if datetime.now(timezone.utc) - job["created"] > timedelta(seconds=JOB_SECONDS):
+            raise HTTPException(504, "Website analysis timed out. Please try again.")
+        return {"status": "processing"}
 
     return router
