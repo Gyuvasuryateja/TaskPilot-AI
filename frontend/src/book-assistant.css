@@ -1,0 +1,18 @@
+.book-panel { margin-bottom: 16px; }
+.book-panel > p { margin: 6px 0 14px; }
+.book-rights { display: flex; align-items: center; gap: 8px; margin: 12px 0; font-size: .9rem; }
+.book-sources { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+.book-sources > div, .book-sources > form { display: flex; flex-direction: column; align-items: flex-start; gap: 10px; min-width: 0; padding: 16px; border: 1px solid #75809a55; border-radius: 10px; }
+.book-sources h3, .book-pagination { display: flex; align-items: center; gap: 8px; }
+.book-sources input { width: 100%; min-width: 0; }
+.book-sources small { opacity: .75; }
+.book-pagination { justify-content: space-between; flex-wrap: wrap; margin: 12px 0; }
+.book-passage { margin: 12px 0; }
+.book-passage summary { cursor: pointer; }
+.book-passage svg { vertical-align: middle; }
+.book-passage pre { white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; max-height: 320px; overflow: auto; }
+.book-question { display: flex; align-items: flex-end; flex-wrap: wrap; gap: 10px; margin: 16px 0; }
+.book-question label { display: grid; gap: 6px; flex: 1; min-width: min(240px, 100%); }
+.book-answer { border-top: 1px solid #75809a55; padding-top: 16px; margin-top: 16px; }
+.book-answer-text { white-space: pre-wrap; overflow-wrap: anywhere; margin: 10px 0; line-height: 1.65; }
+@media (max-width: 700px) { .book-sources { grid-template-columns: 1fr; } }

@@ -148,3 +148,10 @@ render.yaml    Render service definition
 - [Sarvam chat completions](https://docs.sarvam.ai/api/token-factory/chat-completions)
 - [Saaras speech to text](https://docs.sarvam.ai/api/api-guides-tutorials/speech-to-text/overview)
 - [Bulbul text to speech](https://docs.sarvam.ai/api/api-guides-tutorials/text-to-speech/overview)
+
+
+## Book Assistant
+
+Open **Book Assistant** after signing in. Select the explanation language in the workspace header, then upload a text-based PDF (up to 10 MB) or import a Project Gutenberg book page such as https://www.gutenberg.org/ebooks/1342. Other websites and scanned PDFs are not supported. Confirm you have permission to use the book.
+
+Navigate between sections, select **Summarize and explain**, ask a question about the current section, or select **Read aloud** for Bulbul v4 Pro playback. Summaries use Sarvam 105B. Imports are limited to 1 million characters and 400 PDF pages. Book text stays in the current browser session and is sent to the backend for explanations. Sarvam usage may consume credits.

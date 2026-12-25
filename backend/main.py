@@ -574,3 +574,7 @@ def document_status(job_id: str, uid=Depends(user)):
     except Exception:
         log.exception("Document status failed")
         raise HTTPException(502, "Could not retrieve the document result.") from None
+
+
+from book_assistant import create_book_router
+app.include_router(create_book_router(user, sarvam))
