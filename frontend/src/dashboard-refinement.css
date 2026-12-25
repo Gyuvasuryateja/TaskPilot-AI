@@ -1,0 +1,159 @@
+/* Workspace refinement */
+.shell .content { --surface-card:#171e2d; --surface-inset:#111827; --edge:#303b50; --ink-main:#edf1fa; --ink-muted:#a7b2c7; --accent:#b8a7ff; }
+.shell .content .heading { margin-bottom:30px; }
+.shell .content .heading h1 { letter-spacing:-.045em; }
+.shell .content .heading p { color:var(--ink-muted); line-height:1.55; }
+.shell .content .eyebrow { font-size:10px; letter-spacing:.14em; color:#b0a0ec; }
+.shell .content .panel {
+  background:linear-gradient(150deg,rgba(29,37,54,.96),rgba(19,26,41,.96));
+  border:1px solid var(--edge); border-radius:18px;
+  box-shadow:0 8px 25px rgba(0,0,0,.12); backdrop-filter:none;
+}
+.shell .content .panel h2 { color:var(--ink-main); letter-spacing:-.035em; }
+.shell .content input:not([type=checkbox]):not([type=range]), .shell .content select, .shell .content textarea {
+  background:var(--surface-inset); border:1px solid #39465e; color:var(--ink-main);
+  border-radius:10px; min-height:43px;
+}
+.shell .content input::placeholder,.shell .content textarea::placeholder { color:#8693aa; }
+.shell .content .primary {
+  background:linear-gradient(115deg,#7558dc,#5844b9); border:1px solid #a292f2;
+  font-weight:650; padding:11px 18px; box-shadow:0 4px 12px rgba(87,65,181,.25);
+}
+.shell .content .secondary { background:#222b3e; border:1px solid #3d4960; color:#e1e5f3; }
+.shell .content .secondary:hover { background:#2b3650; }
+
+.shell .content .website-config,.shell .content .book-import { padding:clamp(20px,3vw,32px); }
+.shell .website-config .website-title,.shell .book-import .book-section-header { margin-bottom:24px; }
+.shell .website-config .website-title > span,.shell .book-import .book-icon {
+  background:#30284d; color:#c8b9ff; border:1px solid #50436e; border-radius:12px;
+}
+.shell .website-config .website-title p,.shell .book-import .book-section-header p { color:var(--ink-muted); margin-top:3px; }
+.shell .website-config .website-form,.shell .website-config .website-url-fields { display:grid; gap:16px; }
+.shell .website-config .website-url-fields { padding-bottom:20px; border-bottom:1px solid var(--edge); }
+.shell .website-config .website-url-fields .text-btn { justify-self:start; }
+.shell .website-config .website-url { gap:10px; }
+.shell .website-config .website-url > svg { color:#a99aff; }
+.shell .website-config .website-settings {
+  display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:16px;
+  padding:17px; background:#151c2b; border:1px solid var(--edge); border-radius:12px;
+}
+.shell .website-config .website-settings label,.shell .book-settings label { color:#c5cde0; font-size:12px; font-weight:650; }
+.shell .website-config .website-settings select { width:100%; min-width:0; font-size:14px; }
+.shell .website-config .website-auto { display:flex; align-items:center; gap:9px; }
+.shell .website-config .website-note { margin:0; line-height:1.5; color:var(--ink-muted); }
+.shell .website-submit { padding-top:16px; border-top:1px solid var(--edge); display:flex; }
+.shell .website-submit .primary { min-width:166px; }
+.shell .website-output { padding:clamp(20px,3vw,30px); }
+
+.shell .book-import .book-rights { margin:0 0 20px; padding:14px 16px; background:#151c2b; border-color:var(--edge); }
+.shell .book-import .book-sources { gap:18px; }
+.shell .book-import .book-source-card {
+  padding:22px; gap:14px; border:1px solid #39445d; border-radius:14px;
+  background:linear-gradient(150deg,#222c40,#182132); min-width:0;
+}
+.shell .book-source-title { display:flex; align-items:center; gap:12px; }
+.shell .book-source-title > svg { background:#322b50; color:#c6b6ff; border:1px solid #514472; padding:9px; border-radius:10px; }
+.shell .book-source-title h3 { font-size:17px; color:var(--ink-main); }
+.shell .book-source-card p { line-height:1.5; color:var(--ink-muted); }
+.shell .book-source-card input[type=file] { padding:7px; }
+.shell .book-source-card button { margin-top:auto; min-height:40px; }
+
+.shell .content .stats { gap:16px; margin-bottom:28px; }
+.shell .content .stat {
+  display:grid; grid-template-columns:minmax(0,1fr) auto; grid-template-rows:auto auto;
+  align-items:center; gap:8px 12px; padding:20px; border:1px solid var(--edge);
+  border-radius:15px; background:linear-gradient(145deg,#202a3b,#161e2d); backdrop-filter:none;
+}
+.shell .stat .stat-icon { grid-column:2; grid-row:1 / 3; margin:0; align-self:start; }
+.shell .stat > span { grid-column:1; grid-row:1; color:var(--ink-muted); font-size:13px; }
+.shell .stat > strong { grid-column:1; grid-row:2; color:var(--ink-main); font-size:clamp(25px,2.5vw,34px); font-variant-numeric:tabular-nums; }
+.shell .snapshot-label { margin:6px 0 17px; align-items:end; }
+.shell .snapshot-label h2 { margin-top:4px; }
+.shell .snapshot-label > span { border:1px solid var(--edge); padding:5px 10px; border-radius:8px; color:var(--ink-muted); }
+.shell .lower-grid { gap:18px; }
+.shell .lower-grid .panel { padding:22px; }
+
+.shell .tasks-panel { padding:clamp(17px,2.5vw,26px); }
+.shell .tasks-panel .task-tools { gap:12px; padding-bottom:18px; border-bottom:1px solid var(--edge); margin-bottom:15px; }
+.shell .tasks-panel .results-label { margin-bottom:14px; color:var(--ink-muted); }
+.shell .tasks-panel .task-list { display:grid; gap:12px; }
+.shell .tasks-panel .task-card {
+  background:#192233; border:1px solid #344057; border-radius:13px; padding:17px;
+  gap:13px; align-items:flex-start;
+}
+.shell .task-card .task-body strong { font-size:16px; font-weight:650; line-height:1.4; }
+.shell .task-card .task-body span { margin-top:6px; color:var(--ink-muted); }
+.shell .task-card .steps { margin-top:12px; padding-top:10px; border-top:1px solid var(--edge); }
+.shell .task-card .pill { padding:4px 10px; font-size:11px; font-weight:650; }
+
+.shell .content .agent-panel { padding:clamp(18px,2.7vw,30px); gap:16px; }
+.shell .agent-header { display:flex; justify-content:space-between; align-items:center; gap:12px; }
+.shell .agent-header h2 { margin-top:4px; }
+.shell .agent-model { color:#c3b5ff; background:#30294a; border:1px solid #4d416b; border-radius:20px; padding:5px 10px; font-size:11px; font-weight:650; }
+.shell .agent-panel .voice-settings { padding:14px; border:1px solid var(--edge); border-radius:11px; background:#151c2b; }
+.shell .agent-panel .chat-log { min-height:220px; margin:0; padding:14px; border:1px solid var(--edge); border-radius:12px; background:#131b2a; }
+.shell .agent-panel .chat-log .empty { flex:1; }
+.shell .agent-panel .agent-compose { align-items:flex-end; padding:10px; border:1px solid #465575; border-radius:13px; background:#111827; }
+.shell .agent-compose textarea { flex:1; min-width:0; resize:vertical; padding:10px 12px; border:0; font:inherit; }
+.shell .agent-compose .primary { min-height:42px; }
+.shell .product-tools { margin-bottom:16px; }
+
+.shell .content .focus-panel { padding:clamp(24px,4vw,48px); gap:20px; }
+.shell .focus-intro { text-align:center; }
+.shell .focus-intro h2 { margin-top:4px; }
+.shell .focus-panel .timer-ring {
+  width:clamp(220px,28vw,300px); height:clamp(220px,28vw,300px); border:7px solid transparent;
+  background:linear-gradient(#192236,#192236) padding-box,conic-gradient(#a894ff var(--progress,0%),#394361 0) border-box;
+  box-shadow:0 0 32px rgba(108,85,209,.16);
+}
+.shell .focus-panel .timer-ring strong { font-size:clamp(48px,6vw,72px); line-height:1.15; font-weight:650; font-variant-numeric:tabular-nums; }
+.shell .focus-panel .timer-ring span { color:var(--ink-muted); }
+.shell .focus-panel .button-row .primary,.shell .focus-panel .button-row .secondary { min-height:44px; }
+.shell .focus-panel select { max-width:100%; }
+
+.shell .analytics-chart,.shell .analytics-note { padding:clamp(20px,2.7vw,30px); }
+.shell .analytics-chart .chart { height:240px; gap:clamp(5px,2vw,20px); padding:14px 4px 0; }
+.shell .analytics-chart .bar-col { min-width:0; gap:8px; justify-content:flex-end; }
+.shell .analytics-chart .bar-track {
+  width:100%; height:185px; position:relative; display:flex; justify-content:center; align-items:flex-end;
+  background:repeating-linear-gradient(to top,transparent 0,transparent 45px,#344057 46px,#344057 47px);
+  border-bottom:1px solid #46516a;
+}
+.shell .analytics-chart .bar { width:min(65%,42px); min-height:2px; background:linear-gradient(#b5a4ff,#6954c9); border-radius:6px 6px 0 0; }
+.shell .analytics-chart .bar-track span { position:absolute; top:0; font-size:11px; color:#bfc9df; }
+.shell .analytics-chart .bar-col small { color:var(--ink-muted); }
+.shell .analytics-note { margin-top:18px; }
+.shell .analytics-note h2 { margin:4px 0 8px; }
+
+@media(max-width:1050px) {
+  .shell .content .stats { grid-template-columns:repeat(2,minmax(0,1fr)); }
+}
+@media(max-width:700px) {
+  .shell .website-config .website-settings,.shell .book-import .book-sources { grid-template-columns:1fr; }
+  .shell .content .stats { gap:10px; }
+  .shell .content .stat { padding:14px; gap:6px; }
+  .shell .stat .stat-icon { width:32px; height:32px; border-radius:9px; }
+  .shell .agent-panel .agent-compose { flex-wrap:wrap; }
+  .shell .agent-compose textarea { flex-basis:100%; }
+  .shell .agent-compose .primary { margin-left:auto; }
+  .shell .tasks-panel .task-card { padding:13px; }
+}
+@media(max-width:420px) {
+  .shell .content .stat { grid-template-columns:1fr; }
+  .shell .stat .stat-icon { grid-column:1; grid-row:1; }
+  .shell .stat > span { grid-row:2; }
+  .shell .stat > strong { grid-row:3; }
+  .shell .website-submit .primary { width:100%; }
+}
+
+.shell .content .product-tools { padding:20px 24px; }
+.shell .product-tools summary { padding:2px 0; color:#d9d2ff; font-size:15px; }
+.shell .agent-tool-grid { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:12px; margin-top:14px; }
+.shell .product-tools .agent-tool-grid .voice-settings {
+  display:flex; flex-direction:column; align-items:stretch; gap:9px; padding:14px;
+  border:1px solid var(--edge); border-radius:12px; background:#151c2b;
+}
+.shell .agent-tool-grid .voice-settings label { color:#d4dced; font-size:12px; }
+.shell .agent-tool-grid .voice-settings select,.shell .agent-tool-grid .voice-settings input { width:100%; min-width:0; }
+.shell .agent-tool-grid .voice-settings span { color:var(--ink-muted); }
+@media(max-width:1050px) { .shell .agent-tool-grid { grid-template-columns:1fr; } }

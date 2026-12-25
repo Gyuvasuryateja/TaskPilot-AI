@@ -6,6 +6,7 @@ import { auth, configured, request, type Task, type FocusLog, type AgentReply } 
 import './style.css'
 import './workspace.css'
 import './immersive.css'
+import './dashboard-refinement.css'
 import { BookAssistant } from './BookAssistant'
 import { YouTubeSummarizer } from './YouTubeSummarizer'
 import { WebsiteAssistant } from './WebsiteAssistant'
@@ -149,7 +150,7 @@ function Workspace({ user, initialPage }: { user: User; initialPage: Page }) {
   const [conversation, setConversation] = useState<{ role: string; text: string; language?: string }[]>([])
   const [query, setQuery] = useState(''); const [statusFilter, setStatusFilter] = useState<'all' | 'pending' | 'completed'>('all')
   const [priorityFilter, setPriorityFilter] = useState('all')
-  const chatLog = useRef<HTMLDivElement>(null); const composeInput = useRef<HTMLInputElement>(null)
+  const chatLog = useRef<HTMLDivElement>(null); const composeInput = useRef<HTMLTextAreaElement>(null)
   useEffect(() => {
     if (page === 'AI agent' && chatLog.current) chatLog.current.scrollTop = chatLog.current.scrollHeight
   }, [conversation, busy, page])
@@ -287,24 +288,46 @@ function Workspace({ user, initialPage }: { user: User; initialPage: Page }) {
     audioRef.current?.pause()
     setSpeaking(false)
   }
-  async function speak(text: string, speechLanguage = lang, volume = 1) {
+  async function speak(text: string, speechLanguage = lang, volume = 1, speed = 1) {
     const run = ++speechRun.current
     try {
       setSpeaking(true)
       audioRef.current?.pause()
       const chars = Array.from(text.replace(/[*`]/g, '').trim())
-      while (chars.length && run === speechRun.current) {
-        let count = Math.min(480, chars.length)
+      const parts: string[] = []
+      while (chars.length) {
+        let count = Math.min(470, chars.length)
         if (count < chars.length) {
           const boundary = chars.slice(0, count).lastIndexOf(' ')
-          if (boundary > 240) count = boundary + 1
+          if (boundary > 230) count = boundary + 1
         }
         const part = chars.splice(0, count).join('').trim()
-        if (!part) continue
-        const r = await request<{ audio: string }>('/speak', { text: part, language: speechLanguage, style: voiceStyle })
+        if (part) parts.push(part)
+      }
+      type Prepared = { audio: HTMLAudioElement } | { error: Error }
+      const prepared = new Map<number, Promise<Prepared>>()
+      const prepare = (index: number) => {
+        if (index >= parts.length || prepared.has(index)) return
+        prepared.set(index, request<{ audio: string }>('/speak', {
+          text: parts[index], language: speechLanguage, style: voiceStyle
+        }).then(r => {
+          const audio = new Audio('data:audio/wav;base64,' + r.audio)
+          audio.preload = 'auto'
+          audio.volume = Math.max(0, Math.min(1, volume))
+          audio.playbackRate = Math.max(0.5, Math.min(2, speed))
+          audio.preservesPitch = true
+          return { audio } as Prepared
+        }).catch(e => ({ error: e instanceof Error ? e : new Error('Audio generation failed') } as Prepared)))
+      }
+      // Generate upcoming chunks while the current one is playing.
+      prepare(0); prepare(1); prepare(2)
+      for (let i = 0; i < parts.length && run === speechRun.current; i++) {
+        const item = await prepared.get(i)!
+        prepared.delete(i)
         if (run !== speechRun.current) return
-        const a = new Audio('data:audio/wav;base64,' + r.audio)
-        a.volume = Math.max(0, Math.min(1, volume))
+        if ('error' in item) throw item.error
+        const a = item.audio
+        prepare(i + 3)
         audioRef.current = a
         const finished = new Promise<boolean>((resolve, reject) => {
           a.onended = () => resolve(true)
@@ -330,7 +353,7 @@ function Workspace({ user, initialPage }: { user: User; initialPage: Page }) {
     && (priorityFilter === 'all' || t.priority === priorityFilter)
     && (t.title + ' ' + t.steps.join(' ')).toLowerCase().includes(query.trim().toLowerCase()))
   const todayTasks = pending.filter(t => (t.scheduled && day(t.scheduled) === day(new Date())) || (t.due && day(t.due) === day(new Date())))
-  const taskList = (list: Task[], detailed = false) => list.length ? <div className="task-list">{list.map(t => <div className="task-row" key={t.id}>
+  const taskList = (list: Task[], detailed = false) => list.length ? <div className="task-list">{list.map(t => <div className={detailed ? "task-row task-card" : "task-row"} key={t.id}>
     <button className={'check ' + (t.status === 'completed' ? 'checked' : '')} onClick={() => void toggleTask(t)} aria-label="Toggle task completion">{t.status === 'completed' && <Check size={14} />}</button>
     <div className="task-body"><strong className={t.status === 'completed' ? 'struck' : ''}>{t.title}</strong>
       <span><Clock3 size={13} /> {dateText(t.scheduled || t.due)} {t.reschedules > 0 && ' · Rescheduled ' + t.reschedules + '×'}</span>
@@ -372,7 +395,7 @@ function Workspace({ user, initialPage }: { user: User; initialPage: Page }) {
           <button className="hero-btn" onClick={() => setPage('AI agent')}>Open AI agent <ArrowRight size={17} /></button></div>
           <ImmersiveVisual compact />
         </section>
-        <div className="section-label"><h2>Performance snapshot</h2><span>All time</span></div>
+        <div className="section-label snapshot-label"><div><div className="eyebrow">WORKSPACE METRICS</div><h2>Performance snapshot</h2></div><span>All time</span></div>
         <div className="stats">
           {[{ icon: CheckCircle2, name: 'Completed', value: completed.length, color: 'mint' }, { icon: ListChecks, name: 'Pending', value: pending.length, color: 'violet' },
             { icon: Flame, name: 'Current streak', value: streak + ' days', color: 'amber' }, { icon: Timer, name: 'Focus time', value: focusMinutes + ' min', color: 'blue' }].map(({ icon: Icon, name, value, color }) =>
@@ -384,7 +407,7 @@ function Workspace({ user, initialPage }: { user: User; initialPage: Page }) {
           </section></div>
       </>}
       {page === 'Tasks' && <><div className="heading"><div><div className="eyebrow">WORK QUEUE</div><h1>Tasks</h1><p>Your plans, steps and priorities.</p></div><button className="primary" onClick={() => setModal(true)}><Plus size={18} /> New task</button></div>
-        <section className="panel">
+        <section className="panel tasks-panel">
           <div className="task-tools">
             <input aria-label="Search tasks" placeholder="Search tasks or steps…" value={query} onChange={e => setQuery(e.target.value)} />
             <select aria-label="Filter by status" value={statusFilter} onChange={e => setStatusFilter(e.target.value as typeof statusFilter)}>
@@ -405,6 +428,7 @@ function Workspace({ user, initialPage }: { user: User; initialPage: Page }) {
       {page === 'AI agent' && <><div className="heading"><div><div className="eyebrow">SARVAM 105B</div><h1>AI execution agent</h1><p>Ask for a plan, create tasks or reschedule existing work.</p></div></div>
         <details className="panel product-tools">
           <summary>Language and document tools</summary>
+          <div className="agent-tool-grid">
           <div className="voice-settings">
             <label htmlFor="speech-engine">Voice input</label>
             <select id="speech-engine" value={speechEngine} onChange={e => setSpeechEngine(e.target.value as typeof speechEngine)}>
@@ -432,18 +456,24 @@ function Workspace({ user, initialPage }: { user: User; initialPage: Page }) {
             {documentJob && <button className="secondary" disabled={productBusy} onClick={() => void checkDocument(documentJob)}>Check document status</button>}
             <span>Up to 10 MB. Review imported text before sending it to the agent.</span>
           </div>
+          </div>
         </details>
-        <section className="panel agent-panel"><div className="voice-settings"><label htmlFor="reply-language">Reply language</label><select id="reply-language" value={responseLanguage} onChange={e => setResponseLanguage(e.target.value)}><option value="auto">Auto-detect</option>{languageOptions()}</select><label htmlFor="voice-style">Voice delivery</label><select id="voice-style" value={voiceStyle} onChange={e => setVoiceStyle(e.target.value as typeof voiceStyle)}><option value="calm">Calm</option><option value="standard">Standard</option><option value="expressive">Expressive</option></select><span>Bulbul Pro · Auto-detects native scripts. Select a reply language for Marathi or romanized text.</span></div><div className="chat-log" ref={chatLog} aria-live="polite">{!conversation.length && <div className="empty"><MessageSquareText size={28} /><strong>What would you like to accomplish?</strong><span>Choose a prompt to edit before sending.</span>
+        <section className="panel agent-panel">
+          <div className="agent-header"><div><div className="eyebrow">CONVERSATION</div><h2>Execution workspace</h2></div><span className="agent-model">Sarvam 105B</span></div>
+          <div className="voice-settings"><label htmlFor="reply-language">Reply language</label><select id="reply-language" value={responseLanguage} onChange={e => setResponseLanguage(e.target.value)}><option value="auto">Auto-detect</option>{languageOptions()}</select><label htmlFor="voice-style">Voice delivery</label><select id="voice-style" value={voiceStyle} onChange={e => setVoiceStyle(e.target.value as typeof voiceStyle)}><option value="calm">Calm</option><option value="standard">Standard</option><option value="expressive">Expressive</option></select><span>Bulbul Pro · Auto-detects native scripts. Select a reply language for Marathi or romanized text.</span></div><div className="chat-log" ref={chatLog} aria-live="polite">{!conversation.length && <div className="empty"><MessageSquareText size={28} /><strong>What would you like to accomplish?</strong><span>Choose a prompt to edit before sending.</span>
           <div className="prompt-chips">{['Plan my week', 'Break a project into steps', 'Schedule a focus session'].map(s => <button key={s} onClick={() => { setAgentText(s); composeInput.current?.focus() }}>{s}</button>)}</div></div>}
           {conversation.map((m, i) => <div className={'bubble ' + m.role} key={i}><div className="bubble-label">{m.role === 'agent' ? 'TaskPilot' : 'You'}</div>{m.role === 'agent' ? <ReplyText text={m.text} /> : <p>{m.text}</p>}{m.role === 'agent' && <button className="text-btn" disabled={speaking} onClick={() => void speak(m.text, m.language || lang)}><Volume2 size={15} /> Read aloud</button>}</div>)}
           {busy && <div className="muted">Working…</div>}</div>
-          <form className="compose" onSubmit={e => { e.preventDefault(); void send() }}><input ref={composeInput} aria-label="Message to TaskPilot" value={agentText} onChange={e => setAgentText(e.target.value)} placeholder="Ask TaskPilot to do something…" />
+          <form className="compose agent-compose" onSubmit={e => { e.preventDefault(); void send() }}><textarea ref={composeInput} aria-label="Message to TaskPilot" value={agentText} rows={3}
+              onChange={e => setAgentText(e.target.value)} placeholder="Describe a task, a goal, or a schedule…"
+              onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); e.currentTarget.form?.requestSubmit() } }} />
             <button type="button" className={'icon-btn ' + (recording ? 'recording' : '')} title={recording ? 'Stop recording' : 'Record voice'} onClick={() => void voice()}>{recording ? <AudioLines size={20} /> : <Mic size={20} />}</button>
             <button className="primary" disabled={busy || !agentText.trim()}><Send size={17} /> Send</button></form>
           {recording && <p className="muted">Recording… tap the microphone to stop (up to 30 seconds).</p>}
         </section></>}
       {page === 'Focus mode' && <><div className="heading"><div><div className="eyebrow">DEEP WORK</div><h1>Focus mode</h1><p>One task. One focused interval.</p></div></div>
-        <section className="panel focus-panel"><div className="timer-ring"><Timer size={24} /><strong>{String(Math.floor(focusSeconds / 60)).padStart(2, '0')}:{String(focusSeconds % 60).padStart(2, '0')}</strong><span>FOCUS SESSION</span></div>
+        <section className="panel focus-panel"><div className="focus-intro"><div className="eyebrow">POMODORO</div><h2>Focus session</h2></div>
+          <div className="timer-ring" style={{ '--progress': ((1500 - focusSeconds) / 1500 * 100) + '%' } as React.CSSProperties}><Timer size={24} /><strong>{String(Math.floor(focusSeconds / 60)).padStart(2, '0')}:{String(focusSeconds % 60).padStart(2, '0')}</strong><span>FOCUS SESSION</span></div>
           <select disabled={running || focusSeconds < 1500} value={focusTask} onChange={e => setFocusTask(e.target.value)}><option value="">Choose a task (optional)</option>{pending.map(t => <option key={t.id} value={t.id}>{t.title}</option>)}</select>
           <div className="button-row"><button className="primary" onClick={toggleFocus}>{running ? <Pause size={17} /> : <Play size={17} />}{running ? 'Pause' : 'Start focus'}</button>
             <button className="secondary" onClick={() => { setRunning(false); setFocusSeconds(1500) }}><RotateCcw size={17} /> Reset</button></div>
@@ -486,10 +516,12 @@ function Analytics({ tasks, logs, streak }: { tasks: Task[]; logs: FocusLog[]; s
       { icon: CheckCircle2, name: 'Completed', value: complete, color: 'violet' }, { icon: Flame, name: 'Current streak', value: streak + ' days', color: 'amber' },
       { icon: Timer, name: 'Focus minutes', value: Math.round(logs.reduce((s, l) => s + l.seconds, 0) / 60), color: 'blue' }].map(({ icon: Icon, name, value, color }) =>
       <div className="stat" key={name}><div className={'stat-icon ' + color}><Icon size={20} /></div><span>{name}</span><strong>{value}</strong></div>)}</div>
-    <section className="panel"><div className="panel-head"><div><div className="eyebrow">LAST 7 DAYS</div><h2>Completed tasks</h2></div><BarChart3 size={20} /></div>
-      <div className="chart">{days.map((d, i) => <div className="bar-col" key={i}><span>{d.count}</span><div className="bar" style={{ height: (d.count / max * 150) + 'px' }} /><small>{d.label}</small></div>)}</div>
+    <section className="panel analytics-chart"><div className="panel-head"><div><div className="eyebrow">LAST 7 DAYS</div><h2>Completed tasks</h2></div><BarChart3 size={20} /></div>
+      <div className="chart" role="img" aria-label={days.map(d => d.label + ': ' + d.count + ' completed').join(', ')}>
+        {days.map((d, i) => <div className="bar-col" key={i}><div className="bar-track"><span>{d.count}</span>
+          <div className="bar" style={{ height: (d.count / max * 100) + '%' }} /></div><small>{d.label}</small></div>)}</div>
     </section>
-    <section className="panel" style={{ marginTop: 16 }}><div className="eyebrow">SCHEDULING</div><h2>Missed focus slots</h2>
+    <section className="panel analytics-note"><div className="eyebrow">SCHEDULING</div><h2>Missed focus slots</h2>
       <p>{tasks.reduce((n, t) => n + (t.reschedules || 0), 0)} automatically rescheduled slots. A slot is counted when it remains pending 25 minutes after its start.</p>
     </section></>
 }

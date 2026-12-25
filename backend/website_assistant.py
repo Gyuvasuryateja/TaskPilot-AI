@@ -5,6 +5,7 @@ import os
 from threading import Thread
 from datetime import datetime, timedelta, timezone
 from urllib.parse import urlsplit
+from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
@@ -18,6 +19,7 @@ JOB_SECONDS = 120
 class WebsiteInput(BaseModel):
     urls: list[str] = Field(min_length=1, max_length=3)
     language: str = "en-IN"
+    length: Literal["detailed", "short"] = "detailed"
 
 
 def page_key(value: str):
@@ -49,7 +51,7 @@ def parse_result(response, urls):
 def create_website_router(user, user_ref, matches_script):
     router = APIRouter(prefix="/website", tags=["Website Assistant"])
 
-    def run_job(ref, urls, language):
+    def run_job(ref, urls, language, length):
         api = None
         try:
             from google import genai
@@ -64,6 +66,8 @@ def create_website_router(user, user_ref, matches_script):
                 "other pages. Write entirely in " + LANGUAGES[language] +
                 " using its native script where applicable. Use plain text, short headings and bullets."
             )
+            if length == "short":
+                prompt += " Keep the explanation very short, at most three concise sentences."
             response = api.models.generate_content(
                 model=os.getenv("GEMINI_WEBSITE_MODEL", "gemini-3.5-flash-lite"),
                 contents=prompt, config=types.GenerateContentConfig(
@@ -103,7 +107,7 @@ def create_website_router(user, user_ref, matches_script):
         ref = user_ref(uid).collection("website_jobs").document()
         ref.set({"status": "processing", "language": data.language,
                  "created": datetime.now(timezone.utc)})
-        Thread(target=run_job, args=(ref, urls, data.language), daemon=True).start()
+        Thread(target=run_job, args=(ref, urls, data.language, data.length), daemon=True).start()
         return {"job_id": ref.id}
 
     @router.get("/{job_id}")
