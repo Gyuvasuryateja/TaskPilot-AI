@@ -169,3 +169,10 @@ Videos without accessible captions, and requests blocked by YouTube, may fail. U
 The default **Full video** mode sends a public YouTube URL to Google Gemini for audiovisual analysis, then uses Sarvam 105B to explain the observations in the selected language. Bulbul v4 Pro reads the explanation aloud. Google samples video content, so details and timestamps can be approximate. Private and unlisted videos are not supported.
 
 Create a Gemini API key in [Google AI Studio](https://aistudio.google.com/apikey), then set `GEMINI_API_KEY` in the backend environment. Optionally set `GEMINI_VIDEO_MODEL` (default `gemini-3.8-flash`). Keep the key out of Git. Install the updated backend requirements and restart the backend. Gemini video analysis may consume quota or incur charges. The background interaction is stored by Google for polling. Choose **Captions only** if you do not have a Gemini key.
+
+
+## Website Assistant
+
+Open **Website Assistant**, enter a public page URL and optionally up to two related page URLs. Choose an explanation language and select **Analyze website**. The assistant describes the purpose, features, audience and practical use cases from the supplied pages. It shows which pages were read and offers Bulbul v4 Pro playback. Automatic playback can be disabled.
+
+The feature uses Gemini URL Context with the existing backend `GEMINI_API_KEY` and Bulbul requires Sarvam access. Public pages may be unavailable or incomplete, especially login-only or paywalled content. The assistant does not crawl the entire site or interact with forms. Gemini and Sarvam usage may consume credits.

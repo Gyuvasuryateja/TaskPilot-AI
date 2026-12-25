@@ -1,0 +1,15 @@
+.website-panel { margin-bottom: 16px; padding: clamp(18px, 2.5vw, 28px); }
+.website-title, .website-url { display: flex; align-items: center; gap: 10px; }
+.website-title { margin-bottom: 18px; }
+.website-title > span { display: grid; place-items: center; width: 42px; height: 42px; border-radius: 11px; background: #32284c; color: #c3b5ff; }
+.website-title p, .website-note { font-size: 13px; color: #b1aec4; }
+.website-panel form { display: grid; gap: 14px; }
+.website-panel form > button { justify-self: start; }
+.website-panel label { display: grid; gap: 6px; }
+.website-url > svg { color: #a99aff; }
+.website-url input { min-width: 0; flex: 1; }
+.website-panel .website-auto { display: flex; align-items: center; gap: 9px; }
+.website-auto input[type="checkbox"] { width: 18px; height: 18px; padding: 0; margin: 0; accent-color: #9279ff; }
+.website-result { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.7; }
+.website-sources { display: grid; gap: 5px; margin-top: 16px; padding-top: 12px; border-top: 1px solid #38384d; }
+.website-sources a { color: #bdadff; overflow-wrap: anywhere; }

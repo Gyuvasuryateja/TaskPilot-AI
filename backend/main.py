@@ -584,3 +584,6 @@ app.include_router(create_youtube_router(user, sarvam, matches_script))
 
 from video_understanding import create_video_router
 app.include_router(create_video_router(user, user_ref))
+
+from website_assistant import create_website_router
+app.include_router(create_website_router(user, user_ref, matches_script))
