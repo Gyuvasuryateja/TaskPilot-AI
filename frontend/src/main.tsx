@@ -5,6 +5,8 @@ import { Activity, ArrowDownRight, ArrowRight, AudioLines, BarChart3, Bell, Cale
 import { auth, configured, request, type Task, type FocusLog, type AgentReply } from './api'
 import './style.css'
 import './workspace.css'
+import './immersive.css'
+import { ImmersiveVisual } from './ImmersiveVisual'
 
 type Page = 'Overview' | 'Tasks' | 'Focus mode' | 'Analytics' | 'AI agent'
 const languages = [
@@ -65,10 +67,13 @@ function WelcomeScreen({ onOpen }: { onOpen: (page: Page) => void }) {
   return <main className="welcome-screen">
     <header className="welcome-header"><Brand /><span>Personal execution workspace</span></header>
     <section className="welcome-hero">
-      <div className="eyebrow">TASKPILOT AI</div>
-      <h1>Turn plans into progress.</h1>
-      <p>Plan tasks, focus on the next step and track your progress with a multilingual AI workspace.</p>
-      <button className="primary" onClick={() => onOpen('AI agent')}><Sparkles size={18} /> Open AI agent <ArrowRight size={17} /></button>
+      <div className="welcome-copy">
+        <div className="eyebrow">TASKPILOT AI</div>
+        <h1>Turn plans into progress.</h1>
+        <p>Plan tasks, focus on the next step and track your progress with a multilingual AI workspace.</p>
+        <button className="primary" onClick={() => onOpen('AI agent')}><Sparkles size={18} /> Open AI agent <ArrowRight size={17} /></button>
+      </div>
+      <ImmersiveVisual />
     </section>
     <section className="welcome-resources" aria-label="Workspace features">
       <h2>Explore the workspace</h2>
@@ -344,7 +349,7 @@ function Workspace({ user, initialPage }: { user: User; initialPage: Page }) {
         <section className="hero"><div className="hero-content"><div className="hero-tag"><Sparkles size={14} /> SARVAM AI AGENT</div>
           <h2>From intention to execution.</h2><p>Tell your agent what you need to accomplish. It can plan, prioritize and schedule your work.</p>
           <button className="hero-btn" onClick={() => setPage('AI agent')}>Open AI agent <ArrowRight size={17} /></button></div>
-          <div className="hero-art" aria-hidden="true"><div className="orbit orbit1" /><div className="orbit orbit2" /><div className="orbit orbit3" /><div className="art-core"><Zap size={42} fill="currentColor" /></div><i className="satellite" /></div>
+          <ImmersiveVisual compact />
         </section>
         <div className="section-label"><h2>Performance snapshot</h2><span>All time</span></div>
         <div className="stats">
