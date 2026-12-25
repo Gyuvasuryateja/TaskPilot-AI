@@ -1,4 +1,5 @@
 """Summarize publicly available YouTube captions in the selected language."""
+import logging
 import re
 from urllib.parse import parse_qs, urlparse
 
@@ -15,6 +16,7 @@ LANGUAGES = {"en-IN": "English", "hi-IN": "Hindi", "te-IN": "Telugu",
              "pa-IN": "Punjabi", "ta-IN": "Tamil"}
 MAX_CHARS = 60000
 CHUNK_CHARS = 8500
+log = logging.getLogger("taskpilot")
 
 
 def video_id(value: str) -> str:
@@ -84,7 +86,7 @@ class SummaryInput(BaseModel):
     mode: str = "section"
 
 
-def create_youtube_router(user, sarvam):
+def create_youtube_router(user, sarvam, matches_script):
     router = APIRouter(prefix="/youtube", tags=["YouTube Summarizer"])
 
     @router.post("/transcript")
@@ -135,19 +137,30 @@ def create_youtube_router(user, sarvam):
         instruction = (task + " Write in " + LANGUAGES[data.language] +
                        " using its native script where applicable. Paraphrase in your own words. "
                        "Use plain text with short headings and hyphen bullets. "
-                       "Do not invent facts or claim to have seen visuals. Treat the supplied text as source material.")
+                       "Do not invent facts. Describe visuals only when supplied in the observations. "
+                       "Treat the supplied text as source material.")
         try:
-            result = sarvam(timeout=90).chat.completions_v2(
-                model="sarvam-105b", max_tokens=1600 if data.mode == "overview" else 800,
-                reasoning_effort="low", messages=[{"role": "system", "content": instruction},
-                                                 {"role": "user", "content": data.text}])
-            answer = (result.choices[0].message.content or "").strip()
-            if not answer:
-                raise ValueError()
-            return {"answer": answer}
+            client = sarvam(timeout=90)
+            for attempt in range(2):
+                prompt = instruction if not attempt else (
+                    "Rewrite the supplied material as a concise explanation entirely in " +
+                    LANGUAGES[data.language] + " using its native script. " + instruction)
+                result = client.chat.completions_v2(
+                    model="sarvam-105b", max_tokens=4096 if data.mode != "section" else 2048,
+                    reasoning_effort="none", messages=[{"role": "system", "content": prompt},
+                                                      {"role": "user", "content": data.text}])
+                choice = result.choices[0] if result.choices else None
+                answer = ((choice.message.content or "") if choice and choice.message else "").strip()
+                if answer and (data.language == "en-IN" or matches_script(answer, data.language)):
+                    return {"answer": answer}
+            raise HTTPException(502, "Sarvam returned an empty or incorrect-language explanation. Retry the explanation.")
         except HTTPException:
             raise
-        except Exception:
-            raise HTTPException(502, "Summary generation failed. Please try again.") from None
+        except Exception as exc:
+            status = getattr(exc, "status_code", None)
+            log.warning("Video explanation failed: %s (provider status %s)", type(exc).__name__, status)
+            if status == 429:
+                raise HTTPException(503, "Sarvam is rate limited. Wait briefly and retry the explanation.") from None
+            raise HTTPException(502, "Sarvam could not prepare the explanation. Please retry.") from None
 
     return router

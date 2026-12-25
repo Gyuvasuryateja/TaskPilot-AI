@@ -28,14 +28,31 @@ export function YouTubeSummarizer({ language, speak, speaking }: {
   const [notes, setNotes] = useState<{ text: string; start: number | null }[]>([])
   const [resultLanguage, setResultLanguage] = useState(language)
   const [notice, setNotice] = useState('')
+  const [pendingExplanation, setPendingExplanation] = useState<{ text: string; language: string } | null>(null)
   const cancelled = useRef(false)
   useEffect(() => () => { cancelled.current = true }, [])
 
+  async function explainVideo(text: string, target: string) {
+    setProgress('Preparing your local-language explanation…')
+    const result = await request<{ answer: string }>('/youtube/summarize', {
+      text, language: target, mode: 'visual',
+    })
+    if (cancelled.current) return
+    setSummary(result.answer); setResultLanguage(target); setPendingExplanation(null)
+    setNotice('Based on sampled visuals and audio. Timestamps are approximate.')
+  }
+  async function retryExplanation() {
+    if (!pendingExplanation || busy) return
+    setBusy(true); setError('')
+    try { await explainVideo(pendingExplanation.text, pendingExplanation.language) }
+    catch (e) { if (!cancelled.current) setError((e as Error).message) }
+    finally { if (!cancelled.current) { setBusy(false); setProgress('') } }
+  }
   async function summarize(e: React.FormEvent) {
     e.preventDefault()
     if (!permission || busy) return
     cancelled.current = false
-    setBusy(true); setError(''); setSummary(''); setNotes([]); setNotice('')
+    setBusy(true); setError(''); setSummary(''); setNotes([]); setNotice(''); setPendingExplanation(null)
     const target = outputLanguage
     try {
       if (source === 'link' && analysis === 'video') {
@@ -54,13 +71,8 @@ export function YouTubeSummarizer({ language, speak, speaking }: {
           }
         }
         if (!description) throw new Error('Video analysis timed out. Try a shorter public video.')
-        setProgress('Preparing your local-language explanation…')
-        const result = await request<{ answer: string }>('/youtube/summarize', {
-          text: description, language: target, mode: 'visual',
-        })
-        if (cancelled.current) return
-        setSummary(result.answer); setResultLanguage(target)
-        setNotice('Based on sampled visuals and audio. Timestamps are approximate.')
+        setPendingExplanation({ text: description, language: target })
+        await explainVideo(description, target)
         return
       }
       setProgress('Loading captions…')
@@ -131,6 +143,9 @@ export function YouTubeSummarizer({ language, speak, speaking }: {
       </form>
       {busy && <p role="status">{progress} Please keep this page open.</p>}
       {error && <div className="error banner" role="alert">{error}</div>}
+      {pendingExplanation && !busy && <button className="secondary" onClick={() => void retryExplanation()}>
+        Retry explanation
+      </button>}
     </section>
     {summary && <section className="panel youtube-panel">
       <div className="panel-head"><h2>Video explanation</h2>

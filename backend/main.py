@@ -580,7 +580,7 @@ from book_assistant import create_book_router
 app.include_router(create_book_router(user, sarvam, matches_script))
 
 from youtube_assistant import create_youtube_router
-app.include_router(create_youtube_router(user, sarvam))
+app.include_router(create_youtube_router(user, sarvam, matches_script))
 
 from video_understanding import create_video_router
 app.include_router(create_video_router(user, user_ref))
