@@ -54,7 +54,33 @@ function ReplyText({ text }: { text: string }) {
     ? React.createElement(b.kind, { key: i }, b.lines.map((s, j) => <li key={j}>{inline(s)}</li>))
     : b.kind === 'h' ? <h3 key={i}>{inline(b.lines[0])}</h3> : <p key={i}>{inline(b.lines[0])}</p>)}</div>
 }
-function AuthScreen() {
+function WelcomeScreen({ onOpen }: { onOpen: (page: Page) => void }) {
+  const features = [
+    { page: 'Overview' as Page, icon: LayoutDashboard, title: 'Workspace overview', description: 'See your schedule and productivity snapshot.' },
+    { page: 'Tasks' as Page, icon: ListChecks, title: 'Task manager', description: 'Organize priorities, deadlines and steps.' },
+    { page: 'AI agent' as Page, icon: Sparkles, title: 'AI execution agent', description: 'Turn your requests into actionable plans.' },
+    { page: 'Focus mode' as Page, icon: Timer, title: 'Focus mode', description: 'Work through a timed focus session.' },
+    { page: 'Analytics' as Page, icon: BarChart3, title: 'Productivity analytics', description: 'Review completion trends and streaks.' },
+  ]
+  return <main className="welcome-screen">
+    <header className="welcome-header"><Brand /><span>Personal execution workspace</span></header>
+    <section className="welcome-hero">
+      <div className="eyebrow">TASKPILOT AI</div>
+      <h1>Turn plans into progress.</h1>
+      <p>Plan tasks, focus on the next step and track your progress with a multilingual AI workspace.</p>
+      <button className="primary" onClick={() => onOpen('AI agent')}><Sparkles size={18} /> Open AI agent <ArrowRight size={17} /></button>
+    </section>
+    <section className="welcome-resources" aria-label="Workspace features">
+      <h2>Explore the workspace</h2>
+      <div className="welcome-grid">{features.map(({ page, icon: Icon, title, description }) =>
+        <button className="welcome-card" key={page} onClick={() => onOpen(page)}>
+          <span className="welcome-icon"><Icon size={21} /></span>
+          <span><strong>{title}</strong><small>{description}</small></span><ChevronRight size={17} />
+        </button>)}</div>
+    </section>
+  </main>
+}
+function AuthScreen({ onBack }: { onBack: () => void }) {
   const [email, setEmail] = useState(''); const [password, setPassword] = useState('')
   const [register, setRegister] = useState(false); const [error, setError] = useState(''); const [busy, setBusy] = useState(false)
   async function submit(e: React.FormEvent) {
@@ -65,7 +91,7 @@ function AuthScreen() {
     catch { setError('Unable to sign in. Check your details and Firebase configuration.') }
     finally { setBusy(false) }
   }
-  return <main className="auth-screen"><div className="auth-card"><Brand /><div className="eyebrow">PERSONAL EXECUTION WORKSPACE</div>
+  return <main className="auth-screen"><div className="auth-card"><button className="text-btn welcome-back" onClick={onBack}>← Back to welcome</button><Brand /><div className="eyebrow">PERSONAL EXECUTION WORKSPACE</div>
     <h1>{register ? 'Create your workspace' : 'Welcome to TaskPilot'}</h1>
     <p>Turn your intentions into a clear plan of action.</p>
     {!configured && <div className="notice">Configure the Firebase values in frontend/.env to enable sign in. See README.</div>}
@@ -78,15 +104,20 @@ function AuthScreen() {
 }
 function App() {
   const [user, setUser] = useState<User | null>(null); const [loading, setLoading] = useState(true)
+  const [showAccess, setShowAccess] = useState(false)
+  const [requestedPage, setRequestedPage] = useState<Page>('Overview')
   useEffect(() => {
     if (!auth) { setLoading(false); return }
     return onAuthStateChanged(auth, u => { setUser(u); setLoading(false) })
   }, [])
+  useEffect(() => { if (user) setShowAccess(false) }, [user])
   if (loading) return <div className="auth-screen">Loading workspace…</div>
-  return user ? <Workspace key={user.uid} user={user} /> : <AuthScreen />
+  if (user) return <Workspace key={user.uid} user={user} initialPage={requestedPage} />
+  return showAccess ? <AuthScreen onBack={() => setShowAccess(false)} /> :
+    <WelcomeScreen onOpen={page => { setRequestedPage(page); setShowAccess(true) }} />
 }
-function Workspace({ user }: { user: User }) {
-  const [page, setPage] = useState<Page>('Overview'); const [tasks, setTasks] = useState<Task[]>([])
+function Workspace({ user, initialPage }: { user: User; initialPage: Page }) {
+  const [page, setPage] = useState<Page>(initialPage); const [tasks, setTasks] = useState<Task[]>([])
   const [logs, setLogs] = useState<FocusLog[]>([]); const [error, setError] = useState('')
   const [loaded, setLoaded] = useState(false); const [modal, setModal] = useState(false)
   const [notice, setNotice] = useState(''); const [lang, setLang] = useState('en-IN')
