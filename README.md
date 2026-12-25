@@ -155,3 +155,17 @@ render.yaml    Render service definition
 Open **Book Assistant** after signing in. Select the explanation language in the workspace header, then upload a text-based PDF (up to 10 MB) or import a Project Gutenberg book page such as https://www.gutenberg.org/ebooks/1342. Other websites and scanned PDFs are not supported. Confirm you have permission to use the book.
 
 Navigate between sections, select **Summarize and explain**, ask a question about the current section, or select **Read aloud** for Bulbul v4 Pro playback. Summaries use Sarvam 105B. Imports are limited to 1 million characters and 400 PDF pages. Book text stays in the current browser session and is sent to the backend for explanations. Sarvam usage may consume credits.
+
+
+## YouTube Summarizer
+
+Open **YouTube Summarizer** after signing in. Paste a YouTube video link, select an explanation language and confirm permission to use the content. The app reads available captions, summarizes them with Sarvam 105B and offers Bulbul v4 Pro read-aloud. Section notes include caption timestamps when available.
+
+Videos without accessible captions, and requests blocked by YouTube, may fail. Use **Paste transcript** as a fallback. The feature analyzes captions only and cannot inspect visuals. Imports are limited to 60,000 characters. Longer videos may be truncated. Each section and the final summary use a Sarvam request, which may consume credits.
+
+
+### Full video understanding
+
+The default **Full video** mode sends a public YouTube URL to Google Gemini for audiovisual analysis, then uses Sarvam 105B to explain the observations in the selected language. Bulbul v4 Pro reads the explanation aloud. Google samples video content, so details and timestamps can be approximate. Private and unlisted videos are not supported.
+
+Create a Gemini API key in [Google AI Studio](https://aistudio.google.com/apikey), then set `GEMINI_API_KEY` in the backend environment. Optionally set `GEMINI_VIDEO_MODEL` (default `gemini-3.8-flash`). Keep the key out of Git. Install the updated backend requirements and restart the backend. Gemini video analysis may consume quota or incur charges. The background interaction is stored by Google for polling. Choose **Captions only** if you do not have a Gemini key.

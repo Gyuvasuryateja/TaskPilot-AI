@@ -1,15 +1,16 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { onAuthStateChanged, signInWithEmailAndPassword, createUserWithEmailAndPassword, signOut, type User } from 'firebase/auth'
-import { Activity, ArrowDownRight, ArrowRight, AudioLines, BarChart3, Bell, CalendarDays, Check, CheckCircle2, ChevronDown, ChevronRight, Circle, Clock3, Flame, LayoutDashboard, ListChecks, LogOut, Mic, Pause, Play, Plus, RotateCcw, Send, MessageSquareText, Target, Timer, Volume2, X, ClipboardCheck, BookOpen } from 'lucide-react'
+import { Activity, ArrowDownRight, ArrowRight, AudioLines, BarChart3, Bell, CalendarDays, Check, CheckCircle2, ChevronDown, ChevronRight, Circle, Clock3, Flame, LayoutDashboard, ListChecks, LogOut, Mic, Pause, Play, Plus, RotateCcw, Send, MessageSquareText, Target, Timer, Volume2, X, ClipboardCheck, BookOpen, Video } from 'lucide-react'
 import { auth, configured, request, type Task, type FocusLog, type AgentReply } from './api'
 import './style.css'
 import './workspace.css'
 import './immersive.css'
 import { BookAssistant } from './BookAssistant'
+import { YouTubeSummarizer } from './YouTubeSummarizer'
 import { ImmersiveVisual } from './ImmersiveVisual'
 
-type Page = 'Overview' | 'Tasks' | 'Focus mode' | 'Analytics' | 'AI agent' | 'Book Assistant'
+type Page = 'Overview' | 'Tasks' | 'Focus mode' | 'Analytics' | 'AI agent' | 'Book Assistant' | 'YouTube Summarizer'
 const languages = [
   ['en-IN', 'English'], ['bn-IN', 'Bengali · বাংলা'], ['gu-IN', 'Gujarati · ગુજરાતી'],
   ['hi-IN', 'Hindi · हिन्दी'], ['kn-IN', 'Kannada · ಕನ್ನಡ'], ['ml-IN', 'Malayalam · മലയാളം'],
@@ -22,6 +23,7 @@ const nav = [
   { name: 'Focus mode' as Page, icon: Timer }, { name: 'Analytics' as Page, icon: BarChart3 },
   { name: 'AI agent' as Page, icon: MessageSquareText },
   { name: 'Book Assistant' as Page, icon: BookOpen },
+  { name: 'YouTube Summarizer' as Page, icon: Video },
 ]
 const day = (v: string | Date) => new Date(v).toLocaleDateString()
 const dateText = (v: string | null) => v ? new Date(v).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : 'Unscheduled'
@@ -63,6 +65,7 @@ function WelcomeScreen({ onOpen }: { onOpen: (page: Page) => void }) {
     { page: 'Overview' as Page, icon: LayoutDashboard, title: 'Workspace overview', description: 'See your schedule and productivity snapshot.' },
     { page: 'Tasks' as Page, icon: ListChecks, title: 'Task manager', description: 'Organize priorities, deadlines and steps.' },
     { page: 'AI agent' as Page, icon: MessageSquareText, title: 'AI execution agent', description: 'Turn your requests into actionable plans.' },
+    { page: 'YouTube Summarizer' as Page, icon: Video, title: 'YouTube Summarizer', description: 'Explain video captions in your language.' },
     { page: 'Book Assistant' as Page, icon: BookOpen, title: 'Book Assistant', description: 'Summarize books and listen to explanations.' },
     { page: 'Focus mode' as Page, icon: Timer, title: 'Focus mode', description: 'Work through a timed focus session.' },
     { page: 'Analytics' as Page, icon: BarChart3, title: 'Productivity analytics', description: 'Review completion trends and streaks.' },
@@ -147,7 +150,7 @@ function Workspace({ user, initialPage }: { user: User; initialPage: Page }) {
   useEffect(() => {
     if (page === 'AI agent' && chatLog.current) chatLog.current.scrollTop = chatLog.current.scrollHeight
   }, [conversation, busy, page])
-  const [speaking, setSpeaking] = useState(false); const audioRef = useRef<HTMLAudioElement | null>(null)
+  const [speaking, setSpeaking] = useState(false); const audioRef = useRef<HTMLAudioElement | null>(null); const speechRun = useRef(0)
   const [voiceStyle, setVoiceStyle] = useState<'calm' | 'standard' | 'expressive'>('standard')
   const [focusSeconds, setFocusSeconds] = useState(1500); const [running, setRunning] = useState(false)
   const [focusTask, setFocusTask] = useState(''); const endAt = useRef(0); const notified = useRef(new Set<string>())
@@ -276,12 +279,18 @@ function Workspace({ user, initialPage }: { user: User; initialPage: Page }) {
       setTriageResults(r => ({ ...r, [t.id]: result }))
     } catch (e) { setError((e as Error).message) } finally { setProductBusy(false) }
   }
-  async function speak(text: string, speechLanguage = lang) {
+  function stopSpeaking() {
+    speechRun.current++
+    audioRef.current?.pause()
+    setSpeaking(false)
+  }
+  async function speak(text: string, speechLanguage = lang, volume = 1) {
+    const run = ++speechRun.current
     try {
       setSpeaking(true)
       audioRef.current?.pause()
       const chars = Array.from(text.replace(/[*`]/g, '').trim())
-      while (chars.length) {
+      while (chars.length && run === speechRun.current) {
         let count = Math.min(480, chars.length)
         if (count < chars.length) {
           const boundary = chars.slice(0, count).lastIndexOf(' ')
@@ -290,7 +299,9 @@ function Workspace({ user, initialPage }: { user: User; initialPage: Page }) {
         const part = chars.splice(0, count).join('').trim()
         if (!part) continue
         const r = await request<{ audio: string }>('/speak', { text: part, language: speechLanguage, style: voiceStyle })
+        if (run !== speechRun.current) return
         const a = new Audio('data:audio/wav;base64,' + r.audio)
+        a.volume = Math.max(0, Math.min(1, volume))
         audioRef.current = a
         const finished = new Promise<boolean>((resolve, reject) => {
           a.onended = () => resolve(true)
@@ -300,8 +311,12 @@ function Workspace({ user, initialPage }: { user: User; initialPage: Page }) {
         await a.play()
         if (!await finished) break
       }
-      setSpeaking(false)
-    } catch (e) { setSpeaking(false); setError((e as Error).message) }
+    } catch (e) {
+      if (run === speechRun.current) setError((e as Error).name === 'NotAllowedError'
+        ? 'Audio was blocked by your browser. Select Read aloud to try again.' : (e as Error).message)
+    } finally {
+      if (run === speechRun.current) setSpeaking(false)
+    }
   }
   const pending = tasks.filter(t => t.status === 'pending')
   const completed = tasks.filter(t => t.status === 'completed')
@@ -381,7 +396,8 @@ function Workspace({ user, initialPage }: { user: User; initialPage: Page }) {
             ? <div className="empty"><strong>No matching tasks</strong><button className="text-btn" onClick={() => { setQuery(''); setStatusFilter('all'); setPriorityFilter('all') }}>Clear filters</button></div>
             : taskList([], true)}
         </section></>}
-      {page === 'Book Assistant' && <BookAssistant language={lang} speak={speak} speaking={speaking} />}
+      {page === 'YouTube Summarizer' && <YouTubeSummarizer language={lang} speak={speak} speaking={speaking} />}
+      {page === 'Book Assistant' && <BookAssistant language={lang} speak={speak} speaking={speaking} stopSpeaking={stopSpeaking} />}
       {page === 'AI agent' && <><div className="heading"><div><div className="eyebrow">SARVAM 105B</div><h1>AI execution agent</h1><p>Ask for a plan, create tasks or reschedule existing work.</p></div></div>
         <details className="panel product-tools">
           <summary>Language and document tools</summary>

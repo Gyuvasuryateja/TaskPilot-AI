@@ -25,7 +25,7 @@ class ExplainInput(BaseModel):
     language: str = "en-IN"
 
 
-def create_book_router(user, sarvam):
+def create_book_router(user, sarvam, matches_script):
     router = APIRouter(prefix="/books", tags=["Book Assistant"])
 
     @router.post("/pdf")
@@ -98,6 +98,17 @@ def create_book_router(user, sarvam):
             answer = (result.choices[0].message.content or "").strip()
             if not answer:
                 raise ValueError()
+            if data.language != "en-IN" and not matches_script(answer, data.language):
+                translated = sarvam(timeout=90).chat.completions_v2(
+                    model="sarvam-105b", max_tokens=1800, reasoning_effort="low",
+                    messages=[
+                        {"role": "system", "content": "Translate the explanation into " + LANGUAGES[data.language] +
+                         " using its native script. Return only the translation."},
+                        {"role": "user", "content": answer},
+                    ])
+                answer = (translated.choices[0].message.content or "").strip()
+                if not answer or not matches_script(answer, data.language):
+                    raise HTTPException(502, "Could not produce the selected language. Please try again.")
             return {"answer": answer}
         except HTTPException:
             raise
