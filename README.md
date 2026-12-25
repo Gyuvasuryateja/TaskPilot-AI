@@ -7,7 +7,7 @@ TaskPilot is a personal execution workspace for Sarvam AI Hackathon Resolution 0
 - React, TypeScript, Tailwind and responsive dashboard styling
 - FastAPI with Firebase Authentication and per-user Firestore data
 - Sarvam 105B tool calling to create, complete and reschedule tasks
-- Saaras v4 transcription and Bulbul v4 Pro speech in English, Hindi and Telugu
+- Saaras v4 transcription and Bulbul v4 Pro speech in English and 10 Indian languages
 - Task priorities, deadlines, steps, focus sessions, streaks and seven-day analytics
 - A scheduler that moves missed time slots and creates a daily in-app reminder after 9 AM in the user's timezone
 
@@ -51,7 +51,12 @@ Set the `VITE_FIREBASE_*` values in `frontend/.env` from the Firebase web app co
 
 Open AI agent and ask, for example, “Plan my hackathon submission for Friday, with steps and a focus slot tomorrow.” The backend sends the request and pending task context to Sarvam. The model selects from the available tools. The backend validates arguments and writes changes to the signed-in user's tasks. Review the resulting task list. Ambiguous requests may prompt clarification.
 
-Use the microphone button to record up to 30 seconds. Choose English, Hindi or Telugu in the header. Review the transcript and send it to the agent. Use Read aloud on an agent response or reminder for Bulbul playback.
+Use the microphone button to record up to 30 seconds. Choose English, Bengali, Gujarati,
+Hindi, Kannada, Malayalam, Marathi, Odia, Punjabi, Tamil or Telugu in the header.
+The header controls transcription and translation targets. Reply language defaults to
+native-script detection. Select Marathi explicitly because it shares Devanagari with Hindi.
+Select the language manually for romanized input. Review the transcript before sending it.
+Use Read aloud on an agent response or reminder for Bulbul playback.
 
 Read aloud uses Bulbul v4 Pro exclusively. The Expressive delivery option adds a happy emotion tag. Longer responses are split into requests within the 500-character limit. Pro requires Sarvam account access and the pinned prerelease SDK. There is no Flash fallback.
 
@@ -90,6 +95,19 @@ With backend dependencies installed and a valid key configured, run the opt-in l
 ```
 
 It makes real, billable 105B tool-calling, Bulbul and Saaras requests for all three languages. It does not write to Firestore. For end-to-end verification, sign in, create a task through the agent, complete a step, run a focus session, refresh analytics and try voice input. Check the daily reminder after 9 AM local time.
+
+For the expanded language check, run from `backend`
+
+```powershell
+./.venv/Scripts/python.exe -m unittest discover -p "test_*.py" -v
+./.venv/Scripts/python.exe language_smoke.py --report bulbul-beta-report.json --audio-dir ../bulbul-samples
+```
+
+The second command makes billable Bulbul Pro and Saaras calls for 11 languages, with
+additional expressive samples in English, Hindi and Telugu. It saves WAV files for
+human review. The report's character error rate measures the combined speech round trip;
+it cannot identify which model caused a difference. Listen before submitting beta feedback.
+The recorded run is in `backend/bulbul-beta-report.json` in the repository.
 
 ## Deployment
 

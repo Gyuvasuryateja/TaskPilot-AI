@@ -21,3 +21,14 @@
 .voice-settings label{font-weight:600}
 .voice-settings select{background:#242433;color:#eeeaff;border:1px solid #49405f;border-radius:8px;padding:6px 9px}
 .voice-settings span{color:#aaa7be;font-size:12px}
+.language-label{font-size:12px;color:#aaa7be}
+.product-tools{padding:16px;margin-bottom:16px}
+.product-tools summary{cursor:pointer;font-weight:650;color:#d9d2ff}
+.product-tools[open] summary{margin-bottom:8px}
+.product-tools .voice-settings{padding:12px 0}
+.product-tools input{min-width:0;max-width:100%}
+.product-tools p{white-space:pre-wrap;overflow-wrap:anywhere;width:100%}
+.voice-settings span{line-height:1.5}
+.task-row{flex-wrap:wrap}
+.task-body,.reply-text{overflow-wrap:anywhere;min-width:0}
+@media(max-width:480px){.language-label{display:none}.product-tools .voice-settings select{max-width:100%}}

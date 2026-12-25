@@ -7,6 +7,13 @@ import './style.css'
 import './workspace.css'
 
 type Page = 'Overview' | 'Tasks' | 'Focus mode' | 'Analytics' | 'AI agent'
+const languages = [
+  ['en-IN', 'English'], ['bn-IN', 'Bengali · বাংলা'], ['gu-IN', 'Gujarati · ગુજરાતી'],
+  ['hi-IN', 'Hindi · हिन्दी'], ['kn-IN', 'Kannada · ಕನ್ನಡ'], ['ml-IN', 'Malayalam · മലയാളം'],
+  ['mr-IN', 'Marathi · मराठी'], ['od-IN', 'Odia · ଓଡ଼ିଆ'], ['pa-IN', 'Punjabi · ਪੰਜਾਬੀ'],
+  ['ta-IN', 'Tamil · தமிழ்'], ['te-IN', 'Telugu · తెలుగు'],
+] as const
+const languageOptions = () => languages.map(([code, name]) => <option key={code} value={code}>{name}</option>)
 const nav = [
   { name: 'Overview' as Page, icon: LayoutDashboard }, { name: 'Tasks' as Page, icon: ListChecks },
   { name: 'Focus mode' as Page, icon: Timer }, { name: 'Analytics' as Page, icon: BarChart3 },
@@ -293,7 +300,7 @@ function Workspace({ user }: { user: User }) {
       <div className="side-bottom"><div className="avatar">{(user.email || 'U')[0].toUpperCase()}</div><div className="user-info"><strong>My workspace</strong><span>{user.email}</span></div><button className="icon-btn" title="Sign out" onClick={() => auth && void signOut(auth)}><LogOut size={17} /></button></div>
     </aside>
     <main className="main"><header className="topbar"><div className="crumb">Workspace <ChevronRight size={15} /> <strong>{page}</strong></div>
-      <div className="top-actions"><select value={lang} onChange={e => setLang(e.target.value)} aria-label="Voice language"><option value="en-IN">English</option><option value="hi-IN">Hindi</option><option value="te-IN">Telugu</option></select>
+      <div className="top-actions"><label className="language-label" htmlFor="workspace-language">Language</label><select id="workspace-language" value={lang} onChange={e => setLang(e.target.value)} aria-label="Voice language">{languageOptions()}</select>
       <button className="icon-btn" title="Due today" onClick={() => setNotice(todayTasks.length + ' tasks scheduled or due today')}><Bell size={19} /></button></div>
       <button className="icon-btn mobile-signout" title="Sign out" aria-label="Sign out" onClick={() => auth && void signOut(auth)}><LogOut size={17} /></button>
     </header>
@@ -336,7 +343,7 @@ function Workspace({ user }: { user: User }) {
             : taskList([], true)}
         </section></>}
       {page === 'AI agent' && <><div className="heading"><div><div className="eyebrow">SARVAM 105B</div><h1>AI execution agent</h1><p>Ask for a plan, create tasks or reschedule existing work.</p></div></div>
-        <details className="panel" style={{ padding: 16, marginBottom: 16 }}>
+        <details className="panel product-tools">
           <summary>Language and document tools</summary>
           <div className="voice-settings">
             <label htmlFor="speech-engine">Voice input</label>
@@ -353,7 +360,7 @@ function Workspace({ user }: { user: User }) {
             <span>Target uses the language in the header.</span>
             <label htmlFor="translation-source">Source</label>
             <select id="translation-source" value={translationSource} onChange={e => setTranslationSource(e.target.value)}>
-              <option value="auto">Auto</option><option value="en-IN">English</option><option value="hi-IN">Hindi</option><option value="te-IN">Telugu</option>
+              <option value="auto">Auto</option>{languageOptions()}
             </select>
             <input aria-label="Text to translate" placeholder="Text to translate (up to 1,000 characters)" maxLength={1000} value={translationText} onChange={e => setTranslationText(e.target.value)} />
             <button className="secondary" disabled={productBusy || !translationText.trim()} onClick={() => void translateText()}>Translate</button>
@@ -366,7 +373,7 @@ function Workspace({ user }: { user: User }) {
             <span>Up to 10 MB. Review imported text before sending it to the agent.</span>
           </div>
         </details>
-        <section className="panel agent-panel"><div className="voice-settings"><label htmlFor="reply-language">Reply language</label><select id="reply-language" value={responseLanguage} onChange={e => setResponseLanguage(e.target.value)}><option value="auto">Auto-detect</option><option value="en-IN">English</option><option value="hi-IN">Hindi</option><option value="te-IN">Telugu</option></select><label htmlFor="voice-style">Voice delivery</label><select id="voice-style" value={voiceStyle} onChange={e => setVoiceStyle(e.target.value as typeof voiceStyle)}><option value="calm">Calm</option><option value="standard">Standard</option><option value="expressive">Expressive</option></select><span>Bulbul · Read aloud and spoken reminders</span></div><div className="chat-log" ref={chatLog} aria-live="polite">{!conversation.length && <div className="empty"><Sparkles size={28} /><strong>What would you like to accomplish?</strong><span>Choose a prompt to edit before sending.</span>
+        <section className="panel agent-panel"><div className="voice-settings"><label htmlFor="reply-language">Reply language</label><select id="reply-language" value={responseLanguage} onChange={e => setResponseLanguage(e.target.value)}><option value="auto">Auto-detect</option>{languageOptions()}</select><label htmlFor="voice-style">Voice delivery</label><select id="voice-style" value={voiceStyle} onChange={e => setVoiceStyle(e.target.value as typeof voiceStyle)}><option value="calm">Calm</option><option value="standard">Standard</option><option value="expressive">Expressive</option></select><span>Bulbul Pro · Auto-detects native scripts. Select a reply language for Marathi or romanized text.</span></div><div className="chat-log" ref={chatLog} aria-live="polite">{!conversation.length && <div className="empty"><Sparkles size={28} /><strong>What would you like to accomplish?</strong><span>Choose a prompt to edit before sending.</span>
           <div className="prompt-chips">{['Plan my week', 'Break a project into steps', 'Schedule a focus session'].map(s => <button key={s} onClick={() => { setAgentText(s); composeInput.current?.focus() }}>{s}</button>)}</div></div>}
           {conversation.map((m, i) => <div className={'bubble ' + m.role} key={i}><div className="bubble-label">{m.role === 'agent' ? 'TaskPilot' : 'You'}</div>{m.role === 'agent' ? <ReplyText text={m.text} /> : <p>{m.text}</p>}{m.role === 'agent' && <button className="text-btn" disabled={speaking} onClick={() => void speak(m.text, m.language || lang)}><Volume2 size={15} /> Read aloud</button>}</div>)}
           {busy && <div className="muted">Working…</div>}</div>

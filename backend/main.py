@@ -22,6 +22,17 @@ load_dotenv(Path(__file__).with_name(".env"))
 load_dotenv(Path(__file__).resolve().parent.parent / ".env")
 log = logging.getLogger("taskpilot")
 UTC = timezone.utc
+Language = Literal["en-IN", "bn-IN", "gu-IN", "hi-IN", "kn-IN", "ml-IN", "mr-IN", "od-IN", "pa-IN", "ta-IN", "te-IN"]
+LANGUAGE_NAMES = {
+    "en-IN": "English", "bn-IN": "Bengali", "gu-IN": "Gujarati", "hi-IN": "Hindi",
+    "kn-IN": "Kannada", "ml-IN": "Malayalam", "mr-IN": "Marathi", "od-IN": "Odia",
+    "pa-IN": "Punjabi", "ta-IN": "Tamil", "te-IN": "Telugu",
+}
+SCRIPT_RANGES = {
+    "bn-IN": (0x0980, 0x09FF), "pa-IN": (0x0A00, 0x0A7F), "gu-IN": (0x0A80, 0x0AFF),
+    "od-IN": (0x0B00, 0x0B7F), "ta-IN": (0x0B80, 0x0BFF), "te-IN": (0x0C00, 0x0C7F),
+    "kn-IN": (0x0C80, 0x0CFF), "ml-IN": (0x0D00, 0x0D7F), "hi-IN": (0x0900, 0x097F),
+}
 
 
 async def scheduler():
@@ -264,15 +275,20 @@ def update_task(task_id: str, data: TaskPatch, uid=Depends(user)):
 class AgentInput(BaseModel):
     message: str = Field(min_length=1, max_length=4000)
     timezone: str = "Asia/Kolkata"
-    response_language: Literal["auto", "en-IN", "hi-IN", "te-IN"] = "auto"
+    response_language: Language | Literal["auto"] = "auto"
 
 
 def script_language(text: str) -> str | None:
-    telugu = len(re.findall(r"[\u0c00-\u0c7f]", text))
-    hindi = len(re.findall(r"[\u0900-\u097f]", text))
-    if telugu or hindi:
-        return "te-IN" if telugu >= hindi else "hi-IN"
-    return None
+    counts = {code: sum(low <= ord(char) <= high for char in text)
+              for code, (low, high) in SCRIPT_RANGES.items()}
+    best = max(counts, key=counts.get)
+    # Hindi and Marathi share Devanagari. Choose Marathi explicitly in the selector.
+    return best if counts[best] else None
+
+
+def matches_script(text: str, language: str) -> bool:
+    detected = script_language(text)
+    return detected == ("hi-IN" if language == "mr-IN" else language)
 
 
 def reply_language(data: AgentInput) -> str | None:
@@ -280,9 +296,8 @@ def reply_language(data: AgentInput) -> str | None:
 
 
 def language_instruction(language: str | None) -> str:
-    names = {"en-IN": "English", "hi-IN": "Hindi in Devanagari script", "te-IN": "Telugu in Telugu script"}
-    target = names.get(language, "the language of the user's request")
-    return (" Reply in " + target + ". For romanized Hindi or Telugu, reply in the corresponding native script. "
+    target = LANGUAGE_NAMES.get(language, "the language of the user's request")
+    return (" Reply in " + target + ". Use the language's native script for Indian languages, including romanized input. "
             "Use natural sentences in that language, including confirmations and questions. "
             "Keep tool names, IDs and ISO dates unchanged. Write new task titles and steps in the reply language.")
 
@@ -343,7 +358,7 @@ def agent(data: AgentInput, uid=Depends(user)):
                         target_language, "Saved: " + "; ".join(a["summary"] for a in actions))
                 if not reply:
                     raise HTTPException(502, "The agent returned an empty reply. Please retry.")
-                if target_language in ("hi-IN", "te-IN") and script_language(reply) != target_language:
+                if target_language and target_language != "en-IN" and not matches_script(reply, target_language):
                     translated = client.chat.completions_v2(
                         model="sarvam-105b", max_tokens=4096, reasoning_effort="low",
                         messages=[
@@ -352,7 +367,7 @@ def agent(data: AgentInput, uid=Depends(user)):
                             {"role": "user", "content": reply},
                         ])
                     reply = (translated.choices[0].message.content or "").strip()
-                    if script_language(reply) != target_language:
+                    if not matches_script(reply, target_language):
                         raise HTTPException(502, "Could not produce a reply in the selected language. Check your tasks before retrying.")
                 return {"reply": reply, "actions": actions,
                         "language": target_language or script_language(reply) or "en-IN"}
@@ -392,7 +407,7 @@ def agent(data: AgentInput, uid=Depends(user)):
 
 @app.post("/transcribe")
 def transcribe(file: UploadFile = File(...), language: str = Form("en-IN"), uid=Depends(user)):
-    if language not in ("en-IN", "hi-IN", "te-IN"):
+    if language not in LANGUAGE_NAMES:
         raise HTTPException(422, "Unsupported language")
     content = file.file.read(10_000_001)
     if not content or len(content) > 10_000_000:
@@ -411,7 +426,7 @@ def transcribe(file: UploadFile = File(...), language: str = Form("en-IN"), uid=
 
 class SpeechInput(BaseModel):
     text: str = Field(min_length=1, max_length=500)
-    language: Literal["en-IN", "hi-IN", "te-IN"] = "en-IN"
+    language: Language = "en-IN"
     style: Literal["calm", "standard", "expressive"] = "standard"
 
 
@@ -455,8 +470,8 @@ def activity(uid=Depends(user)):
 
 class TranslationInput(BaseModel):
     text: str = Field(min_length=1, max_length=1000)
-    source: Literal["auto", "en-IN", "hi-IN", "te-IN"] = "auto"
-    target: Literal["en-IN", "hi-IN", "te-IN"]
+    source: Language | Literal["auto"] = "auto"
+    target: Language
     model: Literal["mayura:v1", "sarvam-translate:v1"] = "sarvam-translate:v1"
 
 
@@ -504,7 +519,7 @@ def triage(task_id: str, uid=Depends(user)):
 
 @app.post("/dictate")
 def dictate(file: UploadFile = File(...), language: str = Form("en-IN"), uid=Depends(user)):
-    if language not in ("en-IN", "hi-IN", "te-IN"):
+    if language not in LANGUAGE_NAMES:
         raise HTTPException(422, "Unsupported language")
     content = file.file.read(10_000_001)
     if not content or len(content) > 10_000_000:
@@ -512,7 +527,7 @@ def dictate(file: UploadFile = File(...), language: str = Form("en-IN"), uid=Dep
     try:
         result = sarvam(timeout=90).dictate.transcribe(
             file=(file.filename or "recording.webm", content, (file.content_type or "audio/webm").split(";")[0]),
-            language_code=language, mode="transcribe")
+            language_code={"od-IN": "or-IN"}.get(language, language), mode="transcribe")
         return {"text": result.text, "degraded": bool(result.degraded)}
     except HTTPException:
         raise
