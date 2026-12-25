@@ -2,10 +2,11 @@
 import json
 import logging
 import os
+from threading import Thread
 from datetime import datetime, timedelta, timezone
 from urllib.parse import urlsplit
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
 from youtube_assistant import LANGUAGES
@@ -31,20 +32,18 @@ def page_key(value: str):
         raise HTTPException(422, "Enter a complete public website URL, starting with https://.") from None
 
 
-def parse_result(interaction, urls):
-    if str(interaction.status).lower() != "completed":
-        raise ValueError("Analysis did not complete")
+def parse_result(response, urls):
     retrieved = set()
-    for step in interaction.steps or []:
-        if getattr(step, "type", None) == "url_context_result" and not getattr(step, "is_error", False):
-            for item in step.result or []:
-                if item.status == "success" and item.url:
-                    try:
-                        retrieved.add(page_key(item.url))
-                    except HTTPException:
-                        pass
+    for candidate in response.candidates or []:
+        metadata = getattr(candidate, "url_context_metadata", None)
+        for item in getattr(metadata, "url_metadata", None) or []:
+            if getattr(item.url_retrieval_status, "value", item.url_retrieval_status) == "URL_RETRIEVAL_STATUS_SUCCESS" and item.retrieved_url:
+                try:
+                    retrieved.add(page_key(item.retrieved_url))
+                except HTTPException:
+                    pass
     sources = [url for url in urls if page_key(url) in retrieved]
-    return (interaction.output_text or "").strip(), sources
+    return (response.text or "").strip(), sources
 
 
 def create_website_router(user, user_ref, matches_script):
@@ -54,7 +53,9 @@ def create_website_router(user, user_ref, matches_script):
         api = None
         try:
             from google import genai
-            api = genai.Client(api_key=os.environ["GEMINI_API_KEY"])
+            from google.genai import types
+            api = genai.Client(api_key=os.environ["GEMINI_API_KEY"],
+                               http_options=types.HttpOptions(timeout=60000, retry_options=types.HttpRetryOptions(attempts=1)))
             prompt = (
                 "Use URL context to read only the public pages in this list: " + json.dumps(urls) +
                 ". Explain their purpose, main features, intended audience, practical use cases and "
@@ -63,11 +64,13 @@ def create_website_router(user, user_ref, matches_script):
                 "other pages. Write entirely in " + LANGUAGES[language] +
                 " using its native script where applicable. Use plain text, short headings and bullets."
             )
-            interaction = api.interactions.create(
-                model=os.getenv("GEMINI_VIDEO_MODEL", "gemini-3.8-flash"),
-                input=prompt, tools=[{"type": "url_context"}], timeout=90,
+            response = api.models.generate_content(
+                model=os.getenv("GEMINI_WEBSITE_MODEL", "gemini-3.8-flash"),
+                contents=prompt, config=types.GenerateContentConfig(
+                    tools=[types.Tool(url_context=types.UrlContext())],
+                ),
             )
-            answer, sources = parse_result(interaction, urls)
+            answer, sources = parse_result(response, urls)
             if not sources or not answer:
                 ref.update({"status": "failed", "error": "Gemini could not read the supplied public pages. Try another URL."})
                 return
@@ -87,7 +90,7 @@ def create_website_router(user, user_ref, matches_script):
                 api.close()
 
     @router.post("/start")
-    def start(data: WebsiteInput, background: BackgroundTasks, uid=Depends(user)):
+    def start(data: WebsiteInput, uid=Depends(user)):
         if data.language not in LANGUAGES:
             raise HTTPException(422, "Unsupported explanation language.")
         if not os.getenv("GEMINI_API_KEY"):
@@ -100,7 +103,7 @@ def create_website_router(user, user_ref, matches_script):
         ref = user_ref(uid).collection("website_jobs").document()
         ref.set({"status": "processing", "language": data.language,
                  "created": datetime.now(timezone.utc)})
-        background.add_task(run_job, ref, urls, data.language)
+        Thread(target=run_job, args=(ref, urls, data.language), daemon=True).start()
         return {"job_id": ref.id}
 
     @router.get("/{job_id}")
