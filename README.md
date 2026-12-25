@@ -57,6 +57,27 @@ Read aloud uses Bulbul v4 Pro exclusively. The Expressive delivery option adds a
 
 ## Verification
 
+### Sarvam product tools
+
+- Sarvam 105B on Token Factory plans and executes tasks.
+- Saaras and Dictate are selectable microphone transcription routes.
+- Bulbul v4 Pro remains the exclusive speech synthesis model.
+- Sarvam Prism suggests a task priority. Apply the suggestion manually from Tasks.
+- Mayura and Sarvam Translate translate short text into the header language.
+- Document AI extracts PDF text into the agent composer for review.
+
+To test on the deployed app, sign in and open **AI agent → Language and document tools**.
+Choose Saaras or Dictate, record a short command, review the transcript and send it.
+Choose a translation model and source language, set the target language in the header,
+enter text and select Translate. Upload a PDF up to 10 MB, then select Check document status
+until processing completes. Review the imported text before sending it to the agent.
+In Tasks, select Prism triage on a pending task and optionally Apply the suggestion.
+Use Read aloud on an agent reply to test Bulbul Pro.
+
+Voice Agents, Content Studio and Cowork are separate Sarvam platforms. TaskPilot does not
+embed or claim to use those platforms. Voice Agents can require separate workspace and
+telephony setup. The current app uses its own agent orchestration and the APIs listed above.
+
 ```powershell
 cd frontend
 npm run build

@@ -86,6 +86,14 @@ function Workspace({ user }: { user: User }) {
   const [recording, setRecording] = useState(false); const recorder = useRef<MediaRecorder | null>(null)
   const [agentText, setAgentText] = useState(''); const [busy, setBusy] = useState(false)
   const [responseLanguage, setResponseLanguage] = useState('auto')
+  const [speechEngine, setSpeechEngine] = useState<'saaras' | 'dictate'>('saaras')
+  const [translationModel, setTranslationModel] = useState<'mayura:v1' | 'sarvam-translate:v1'>('sarvam-translate:v1')
+  const [translationSource, setTranslationSource] = useState('auto')
+  const [translationText, setTranslationText] = useState('')
+  const [translatedText, setTranslatedText] = useState('')
+  const [productBusy, setProductBusy] = useState(false)
+  const [documentJob, setDocumentJob] = useState('')
+  const [triageResults, setTriageResults] = useState<Record<string, { priority: string; probabilities: Record<string, number> }>>({})
   const [conversation, setConversation] = useState<{ role: string; text: string; language?: string }[]>([])
   const [query, setQuery] = useState(''); const [statusFilter, setStatusFilter] = useState<'all' | 'pending' | 'completed'>('all')
   const [priorityFilter, setPriorityFilter] = useState('all')
@@ -165,13 +173,51 @@ function Workspace({ user }: { user: User }) {
         stream.getTracks().forEach(t => t.stop()); setBusy(true)
         try {
           const data = new FormData(); data.append('file', new Blob(chunks, { type: r.mimeType.split(';')[0] }), r.mimeType.includes('mp4') ? 'recording.m4a' : 'recording.webm'); data.append('language', lang)
-          const result = await request<{ text: string }>('/transcribe', data)
+          const result = await request<{ text: string; degraded?: boolean }>(speechEngine === 'dictate' ? '/dictate' : '/transcribe', data)
+          if (result.degraded) setNotice('Dictate returned a raw transcript. Review it before sending.')
           setAgentText(result.text); setPage('AI agent')
         } catch (e) { setError((e as Error).message) } finally { setBusy(false) }
       }
       r.start(); setRecording(true)
       window.setTimeout(() => { if (r.state === 'recording') { r.stop(); setRecording(false) } }, 30000)
     } catch { setError('Microphone unavailable. Allow microphone access in your browser.') }
+  }
+  async function translateText() {
+    if (!translationText.trim()) return
+    setProductBusy(true); setError(''); setTranslatedText('')
+    try {
+      const result = await request<{ text: string }>('/translate', { text: translationText, source: translationSource, target: lang, model: translationModel })
+      setTranslatedText(result.text)
+    } catch (e) { setError((e as Error).message) } finally { setProductBusy(false) }
+  }
+  async function checkDocument(job: string) {
+    setProductBusy(true); setError('')
+    try {
+      const result = await request<{ status: string; text: string; truncated: boolean }>('/document-intake/' + job)
+      if (result.status === 'completed' || result.status === 'partially_completed') {
+        setAgentText(result.text); setDocumentJob('')
+        setNotice(result.truncated ? 'First 4,000 characters imported. Review before sending.' : 'Document text imported. Review before sending.')
+      } else if (['failed', 'rejected'].includes(result.status)) {
+        setDocumentJob(''); setError('Document processing failed. Try another PDF.')
+      } else setNotice('Document is ' + result.status + '. Check again shortly.')
+    } catch (e) { setError((e as Error).message) } finally { setProductBusy(false) }
+  }
+  async function uploadDocument(file?: File) {
+    if (!file) return
+    if (file.size > 10000000) { setError('PDF must be at most 10 MB.'); return }
+    setProductBusy(true); setError('')
+    try {
+      const form = new FormData(); form.append('file', file)
+      const job = await request<{ job_id: string }>('/document-intake', form)
+      setDocumentJob(job.job_id); setNotice('Document submitted. Check its status shortly.')
+    } catch (e) { setError((e as Error).message) } finally { setProductBusy(false) }
+  }
+  async function triageTask(t: Task) {
+    setProductBusy(true); setError('')
+    try {
+      const result = await request<{ priority: string; probabilities: Record<string, number> }>('/tasks/' + t.id + '/triage', {})
+      setTriageResults(r => ({ ...r, [t.id]: result }))
+    } catch (e) { setError((e as Error).message) } finally { setProductBusy(false) }
   }
   async function speak(text: string, speechLanguage = lang) {
     try {
@@ -215,6 +261,13 @@ function Workspace({ user }: { user: User }) {
       <span><Clock3 size={13} /> {dateText(t.scheduled || t.due)} {t.reschedules > 0 && ' · Rescheduled ' + t.reschedules + '×'}</span>
       {detailed && t.steps.length > 0 && <div className="steps">{t.steps.map((s, i) => <label key={i}><input type="checkbox" checked={t.steps_done.includes(i)} onChange={() => void step(t, i)} />{s}</label>)}</div>}
     </div><span className={'pill ' + t.priority}>{t.priority}</span>
+    {detailed && t.status === 'pending' && <div>
+      <button className="text-btn" disabled={productBusy} onClick={() => void triageTask(t)}>Prism triage</button>
+      {triageResults[t.id] && <div className="muted">Suggested {triageResults[t.id].priority} ({Math.round((triageResults[t.id].probabilities[triageResults[t.id].priority] || 0) * 100)}%)
+        <button className="text-btn" onClick={() => {
+          void request('/tasks/' + t.id, { priority: triageResults[t.id].priority }, 'PATCH').then(refresh).catch(e => setError(e.message))
+        }}>Apply</button></div>}
+    </div>}
   </div>)}</div> : <div className="empty"><ListChecks size={24} /><strong>No tasks here yet</strong><span>Create a task or ask the agent to plan one.</span></div>
   function toggleFocus() {
     if (!focusSeconds) setFocusSeconds(1500)
@@ -270,6 +323,36 @@ function Workspace({ user }: { user: User }) {
             : taskList([], true)}
         </section></>}
       {page === 'AI agent' && <><div className="heading"><div><div className="eyebrow">SARVAM 105B</div><h1>AI execution agent</h1><p>Ask for a plan, create tasks or reschedule existing work.</p></div></div>
+        <details className="panel" style={{ padding: 16, marginBottom: 16 }}>
+          <summary>Language and document tools</summary>
+          <div className="voice-settings">
+            <label htmlFor="speech-engine">Voice input</label>
+            <select id="speech-engine" value={speechEngine} onChange={e => setSpeechEngine(e.target.value as typeof speechEngine)}>
+              <option value="saaras">Saaras</option><option value="dictate">Dictate</option>
+            </select>
+            <span>Choose before recording.</span>
+          </div>
+          <div className="voice-settings">
+            <label htmlFor="translation-model">Translate with</label>
+            <select id="translation-model" value={translationModel} onChange={e => setTranslationModel(e.target.value as typeof translationModel)}>
+              <option value="sarvam-translate:v1">Sarvam Translate</option><option value="mayura:v1">Mayura</option>
+            </select>
+            <span>Target uses the language in the header.</span>
+            <label htmlFor="translation-source">Source</label>
+            <select id="translation-source" value={translationSource} onChange={e => setTranslationSource(e.target.value)}>
+              <option value="auto">Auto</option><option value="en-IN">English</option><option value="hi-IN">Hindi</option><option value="te-IN">Telugu</option>
+            </select>
+            <input aria-label="Text to translate" placeholder="Text to translate (up to 1,000 characters)" maxLength={1000} value={translationText} onChange={e => setTranslationText(e.target.value)} />
+            <button className="secondary" disabled={productBusy || !translationText.trim()} onClick={() => void translateText()}>Translate</button>
+            {translatedText && <p>{translatedText}</p>}
+          </div>
+          <div className="voice-settings">
+            <label htmlFor="document-upload">Document AI · Import PDF</label>
+            <input id="document-upload" type="file" accept="application/pdf,.pdf" disabled={productBusy} onChange={e => { void uploadDocument(e.target.files?.[0]); e.target.value = '' }} />
+            {documentJob && <button className="secondary" disabled={productBusy} onClick={() => void checkDocument(documentJob)}>Check document status</button>}
+            <span>Up to 10 MB. Review imported text before sending it to the agent.</span>
+          </div>
+        </details>
         <section className="panel agent-panel"><div className="voice-settings"><label htmlFor="reply-language">Reply language</label><select id="reply-language" value={responseLanguage} onChange={e => setResponseLanguage(e.target.value)}><option value="auto">Auto-detect</option><option value="en-IN">English</option><option value="hi-IN">Hindi</option><option value="te-IN">Telugu</option></select><label htmlFor="voice-style">Voice delivery</label><select id="voice-style" value={voiceStyle} onChange={e => setVoiceStyle(e.target.value as typeof voiceStyle)}><option value="calm">Calm</option><option value="standard">Standard</option><option value="expressive">Expressive</option></select><span>Bulbul · Read aloud and spoken reminders</span></div><div className="chat-log" ref={chatLog} aria-live="polite">{!conversation.length && <div className="empty"><Sparkles size={28} /><strong>What would you like to accomplish?</strong><span>Choose a prompt to edit before sending.</span>
           <div className="prompt-chips">{['Plan my week', 'Break a project into steps', 'Schedule a focus session'].map(s => <button key={s} onClick={() => { setAgentText(s); composeInput.current?.focus() }}>{s}</button>)}</div></div>}
           {conversation.map((m, i) => <div className={'bubble ' + m.role} key={i}><div className="bubble-label">{m.role === 'agent' ? 'TaskPilot' : 'You'}</div>{m.role === 'agent' ? <ReplyText text={m.text} /> : <p>{m.text}</p>}{m.role === 'agent' && <button className="text-btn" disabled={speaking} onClick={() => void speak(m.text, m.language || lang)}><Volume2 size={15} /> Read aloud</button>}</div>)}

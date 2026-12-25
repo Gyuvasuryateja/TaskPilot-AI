@@ -437,3 +437,111 @@ def focus(data: FocusInput, uid=Depends(user)):
 @app.get("/activity")
 def activity(uid=Depends(user)):
     return [serialize(d.to_dict()) for d in user_ref(uid).collection("focus").stream()]
+
+
+class TranslationInput(BaseModel):
+    text: str = Field(min_length=1, max_length=1000)
+    source: Literal["auto", "en-IN", "hi-IN", "te-IN"] = "auto"
+    target: Literal["en-IN", "hi-IN", "te-IN"]
+    model: Literal["mayura:v1", "sarvam-translate:v1"] = "sarvam-translate:v1"
+
+
+@app.post("/translate")
+def translate(data: TranslationInput, uid=Depends(user)):
+    try:
+        source = data.source
+        if source == "auto" and data.model == "sarvam-translate:v1":
+            source = script_language(data.text) or "en-IN"
+        options = {"output_script": "fully-native"} if data.model == "mayura:v1" else {}
+        result = sarvam(timeout=90).text.translate(
+            input=data.text, source_language_code=source, target_language_code=data.target,
+            model=data.model, **options)
+        return {"text": result.translated_text, "source": result.source_language_code}
+    except HTTPException:
+        raise
+    except Exception:
+        log.exception("Translation failed")
+        raise HTTPException(502, "Translation failed. Please retry.") from None
+
+
+@app.post("/tasks/{task_id}/triage")
+def triage(task_id: str, uid=Depends(user)):
+    if not task_id.isalnum():
+        raise HTTPException(422, "Invalid task ID")
+    doc = tasks(uid).document(task_id).get()
+    if not doc.exists:
+        raise HTTPException(404, "Task not found")
+    try:
+        task = serialize(doc.to_dict())
+        result = sarvam(timeout=70).decisions.create(
+            model="sarvam-prism", state={k: task.get(k) for k in ("title", "steps", "due", "priority")},
+            questions={"priority": {"type": "choice",
+                "instructions": "Which priority best fits this task given its deadline and stated details?",
+                "criteria": {"low": "Can wait, little time pressure", "medium": "Normal planned work",
+                             "high": "Urgent or significant deadline pressure"}}})
+        answer = result.answers["priority"]
+        return {"priority": answer.choice, "probabilities": answer.probabilities}
+    except HTTPException:
+        raise
+    except Exception:
+        log.exception("Task triage failed")
+        raise HTTPException(502, "Prism triage failed. Please retry.") from None
+
+
+@app.post("/dictate")
+def dictate(file: UploadFile = File(...), language: str = Form("en-IN"), uid=Depends(user)):
+    if language not in ("en-IN", "hi-IN", "te-IN"):
+        raise HTTPException(422, "Unsupported language")
+    content = file.file.read(10_000_001)
+    if not content or len(content) > 10_000_000:
+        raise HTTPException(413, "Audio must be between 1 byte and 10 MB")
+    try:
+        result = sarvam(timeout=90).dictate.transcribe(
+            file=(file.filename or "recording.webm", content, (file.content_type or "audio/webm").split(";")[0]),
+            language_code=language, mode="transcribe")
+        return {"text": result.text, "degraded": bool(result.degraded)}
+    except HTTPException:
+        raise
+    except Exception:
+        log.exception("Dictation failed")
+        raise HTTPException(502, "Dictation failed. Please retry.") from None
+
+
+@app.post("/document-intake")
+def document_intake(file: UploadFile = File(...), uid=Depends(user)):
+    content = file.file.read(10_000_001)
+    if not content.startswith(b"%PDF-") or len(content) > 10_000_000:
+        raise HTTPException(422, "Upload a PDF of up to 10 MB")
+    try:
+        job = sarvam(timeout=90).doc_ai.parse(
+            file=[(file.filename or "document.pdf", content, "application/pdf")], output_format="json")
+        user_ref(uid).collection("document_jobs").document(job.job_id).set({"created": now()})
+        return {"job_id": job.job_id, "status": job.status}
+    except HTTPException:
+        raise
+    except Exception:
+        log.exception("Document intake failed")
+        raise HTTPException(502, "Document upload failed. Please retry.") from None
+
+
+@app.get("/document-intake/{job_id}")
+def document_status(job_id: str, uid=Depends(user)):
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,100}", job_id):
+        raise HTTPException(422, "Invalid job ID")
+    if not user_ref(uid).collection("document_jobs").document(job_id).get().exists:
+        raise HTTPException(404, "Document job not found")
+    try:
+        client = sarvam(timeout=70).doc_ai
+        status = client.get_status(job_id).status
+        text = ""
+        if status in ("completed", "partially_completed"):
+            result = client.get_results(job_id, format="json")
+            pages = [page for document in result.documents for page in (document.pages or [])]
+            text = "\n".join(block.text for page in pages
+                             for block in sorted(page.blocks or [], key=lambda b: b.reading_order or 0) if block.text)
+        return {"status": status, "text": text[:4000], "truncated": len(text) > 4000}
+    except HTTPException:
+        raise
+    except Exception:
+        log.exception("Document status failed")
+        raise HTTPException(502, "Could not retrieve the document result.") from None
