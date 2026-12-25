@@ -65,7 +65,7 @@ def create_website_router(user, user_ref, matches_script):
                 " using its native script where applicable. Use plain text, short headings and bullets."
             )
             response = api.models.generate_content(
-                model=os.getenv("GEMINI_WEBSITE_MODEL", "gemini-3.8-flash"),
+                model=os.getenv("GEMINI_WEBSITE_MODEL", "gemini-3.5-flash-lite"),
                 contents=prompt, config=types.GenerateContentConfig(
                     tools=[types.Tool(url_context=types.UrlContext())],
                 ),
@@ -80,7 +80,7 @@ def create_website_router(user, user_ref, matches_script):
             ref.update({"status": "completed", "answer": answer, "sources": sources,
                         "unavailable": [url for url in urls if url not in sources]})
         except Exception as exc:
-            log.warning("Website analysis failed: %s", type(exc).__name__)
+            log.warning("Website analysis failed: %s (provider status %s)", type(exc).__name__, getattr(exc, "code", None))
             try:
                 ref.update({"status": "failed", "error": "Website analysis failed or timed out. Please try again."})
             except Exception:
