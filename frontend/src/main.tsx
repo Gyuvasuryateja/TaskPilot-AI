@@ -334,8 +334,8 @@ function Workspace({ user, initialPage }: { user: User; initialPage: Page }) {
           a.onpause = () => { if (!a.ended) resolve(false) }
           a.onerror = () => reject(new Error('Audio playback failed'))
         })
-        await a.play()
-        if (!await finished) break
+        const [, endedNormally] = await Promise.all([a.play(), finished])
+        if (!endedNormally) break
       }
     } catch (e) {
       if (run === speechRun.current) setError((e as Error).name === 'NotAllowedError'

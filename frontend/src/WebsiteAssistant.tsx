@@ -62,12 +62,16 @@ export function WebsiteAssistant({ language, speak, speaking, stopSpeaking }: {
         <p>Enter a public page. Add up to two related pages for more context.</p></div></div>
       <form className="website-form" onSubmit={e => void analyze(e)}>
         <div className="website-url-fields">
-        {urls.map((url, i) => <label key={i}> {i === 0 ? 'Website URL' : 'Additional page ' + i}
-          <div className="website-url"><Link size={17} /><input type="url" required value={url} disabled={busy}
-            placeholder="https://example.com" onChange={e => setUrls(current => current.map((u, j) => j === i ? e.target.value : u))} />
+        {urls.map((url, i) => <div className="website-url-field" key={i}>
+          <label htmlFor={'website-url-' + i}>{i === 0 ? 'Website URL' : 'Additional page ' + i}</label>
+          <div className="website-url"><Link size={17} /><input id={'website-url-' + i} type="url" required={i === 0} value={url} disabled={busy}
+            placeholder="https://example.com" onChange={e => {
+              const value = e.target.value
+              setUrls(current => current.map((u, j) => j === i ? value : u))
+            }} />
             {i > 0 && <button type="button" className="text-btn" disabled={busy}
               onClick={() => setUrls(current => current.filter((_, j) => i !== j))}>Remove</button>}</div>
-        </label>)}
+        </div>)}
         {urls.length < 3 && <button type="button" className="text-btn" disabled={busy}
           onClick={() => setUrls(current => [...current, ''])}>+ Add related page</button>}
         </div>
@@ -78,7 +82,7 @@ export function WebsiteAssistant({ language, speak, speaking, stopSpeaking }: {
           onChange={e => setLength(e.target.value as 'short' | 'detailed')}>
           <option value="detailed">Detailed explanation</option><option value="short">Very short summary</option>
         </select></label>
-        <label>Audio speed<select value={speed} disabled={speaking}
+        <label>Audio speed<select value={speed} disabled={speaking || busy}
           onChange={e => setSpeed(Number(e.target.value))}>
           {[0.75, 1, 1.25, 1.5, 2].map(rate => <option key={rate} value={rate}>{rate}×{rate === 1 ? ' (Normal)' : ''}</option>)}
         </select></label>
