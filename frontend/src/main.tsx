@@ -1,18 +1,17 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { onAuthStateChanged, signInWithEmailAndPassword, createUserWithEmailAndPassword, signOut, type User } from 'firebase/auth'
-import { Activity, ArrowDownRight, ArrowRight, AudioLines, BarChart3, Bell, CalendarDays, Check, CheckCircle2, ChevronDown, ChevronRight, Circle, Clock3, Flame, LayoutDashboard, ListChecks, LogOut, Mic, Pause, Play, Plus, RotateCcw, Send, MessageSquareText, Target, Timer, Volume2, X, ClipboardCheck, BookOpen, Video, Globe } from 'lucide-react'
+import { Activity, ArrowDownRight, ArrowRight, AudioLines, BarChart3, Bell, CalendarDays, Check, CheckCircle2, ChevronDown, ChevronRight, Circle, Clock3, Flame, LayoutDashboard, ListChecks, LogOut, Mic, Pause, Play, Plus, RotateCcw, Send, MessageSquareText, Target, Timer, Volume2, X, ClipboardCheck, BookOpen, Globe } from 'lucide-react'
 import { auth, configured, request, type Task, type FocusLog, type AgentReply } from './api'
 import './style.css'
 import './workspace.css'
 import './immersive.css'
 import './dashboard-refinement.css'
 import { BookAssistant } from './BookAssistant'
-import { YouTubeSummarizer } from './YouTubeSummarizer'
 import { WebsiteAssistant } from './WebsiteAssistant'
 import { ImmersiveVisual } from './ImmersiveVisual'
 
-type Page = 'Overview' | 'Tasks' | 'Focus mode' | 'Analytics' | 'AI agent' | 'Book Assistant' | 'YouTube Summarizer' | 'Website Assistant'
+type Page = 'Overview' | 'Tasks' | 'Focus mode' | 'Analytics' | 'AI agent' | 'Book Assistant' | 'Website Assistant'
 const languages = [
   ['en-IN', 'English'], ['bn-IN', 'Bengali · বাংলা'], ['gu-IN', 'Gujarati · ગુજરાતી'],
   ['hi-IN', 'Hindi · हिन्दी'], ['kn-IN', 'Kannada · ಕನ್ನಡ'], ['ml-IN', 'Malayalam · മലയാളം'],
@@ -25,7 +24,6 @@ const nav = [
   { name: 'Focus mode' as Page, icon: Timer }, { name: 'Analytics' as Page, icon: BarChart3 },
   { name: 'AI agent' as Page, icon: MessageSquareText },
   { name: 'Book Assistant' as Page, icon: BookOpen },
-  { name: 'YouTube Summarizer' as Page, icon: Video },
   { name: 'Website Assistant' as Page, icon: Globe },
 ]
 const day = (v: string | Date) => new Date(v).toLocaleDateString()
@@ -69,7 +67,6 @@ function WelcomeScreen({ onOpen }: { onOpen: (page: Page) => void }) {
     { page: 'Tasks' as Page, icon: ListChecks, title: 'Task manager', description: 'Organize priorities, deadlines and steps.' },
     { page: 'AI agent' as Page, icon: MessageSquareText, title: 'AI execution agent', description: 'Turn your requests into actionable plans.' },
     { page: 'Website Assistant' as Page, icon: Globe, title: 'Website Assistant', description: 'Explore public websites with spoken explanations.' },
-    { page: 'YouTube Summarizer' as Page, icon: Video, title: 'YouTube Summarizer', description: 'Explain video captions in your language.' },
     { page: 'Book Assistant' as Page, icon: BookOpen, title: 'Book Assistant', description: 'Summarize books and listen to explanations.' },
     { page: 'Focus mode' as Page, icon: Timer, title: 'Focus mode', description: 'Work through a timed focus session.' },
     { page: 'Analytics' as Page, icon: BarChart3, title: 'Productivity analytics', description: 'Review completion trends and streaks.' },
@@ -293,7 +290,18 @@ function Workspace({ user, initialPage }: { user: User; initialPage: Page }) {
     try {
       setSpeaking(true)
       audioRef.current?.pause()
-      const chars = Array.from(text.replace(/[*`]/g, '').trim())
+      const cleanText = text
+        .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
+        .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+        .replace(/https?:\/\/\S+|www\.\S+/giu, ' ')
+        .replace(/<[^>]*>/g, ' ')
+        .replace(/[^\p{L}\p{M}\p{N}\s.,!?’']/gu, ' ')
+        .replace(/\s+([.,!?])/g, '$1')
+        .replace(/([.,!?])\1+/g, '$1')
+        .replace(/\s+/g, ' ')
+        .trim()
+      if (!cleanText) return
+      const chars = Array.from(cleanText)
       const parts: string[] = []
       while (chars.length) {
         let count = Math.min(470, chars.length)
@@ -423,7 +431,6 @@ function Workspace({ user, initialPage }: { user: User; initialPage: Page }) {
             : taskList([], true)}
         </section></>}
       {page === 'Website Assistant' && <WebsiteAssistant language={lang} speak={speak} speaking={speaking} stopSpeaking={stopSpeaking} />}
-      {page === 'YouTube Summarizer' && <YouTubeSummarizer language={lang} speak={speak} speaking={speaking} />}
       {page === 'Book Assistant' && <BookAssistant language={lang} speak={speak} speaking={speaking} stopSpeaking={stopSpeaking} />}
       {page === 'AI agent' && <><div className="heading"><div><div className="eyebrow">SARVAM 105B</div><h1>AI execution agent</h1><p>Ask for a plan, create tasks or reschedule existing work.</p></div></div>
         <details className="panel product-tools">
