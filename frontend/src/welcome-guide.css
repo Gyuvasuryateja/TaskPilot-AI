@@ -1,4 +1,4 @@
-.welcome-guide,.welcome-review {
+.welcome-guide {
   position:relative; z-index:1; max-width:1160px; margin:clamp(58px,8vw,92px) auto 0;
   padding:0 clamp(20px,4vw,48px);
 }
@@ -18,42 +18,15 @@
   background:rgba(70,58,119,.34); color:#d3c8ff; font-size:13px; font-weight:750;
 }
 .welcome-step h3 { margin:1px 0 5px; color:#edf0fb; font-size:15px; font-weight:680; letter-spacing:-.015em; }
-.welcome-step p,.welcome-review-card p { color:#aab5ca; font-size:13px; line-height:1.58; }
+.welcome-step p { color:#aab5ca; font-size:13px; line-height:1.58; }
 .welcome-sarvam-note {
   margin-top:16px; padding:18px 20px; border:1px solid rgba(167,180,232,.2);
   border-left:3px solid #9e8afa; border-radius:12px; background:rgba(25,31,49,.84);
 }
 .welcome-sarvam-label { color:#c2b2ff; font-size:10px; font-weight:750; letter-spacing:.14em; }
 .welcome-sarvam-note p { margin-top:7px; color:#c0c9dc; font-size:13px; line-height:1.6; }
-.welcome-review { margin-top:clamp(58px,8vw,90px); padding-bottom:clamp(44px,7vw,80px); }
-.welcome-review-grid { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:14px; }
-.welcome-review-card {
-  min-width:0; min-height:145px; padding:19px; border:1px solid rgba(167,180,232,.2);
-  border-radius:15px; background:linear-gradient(145deg,rgba(27,35,54,.94),rgba(16,23,38,.94));
-}
-.welcome-review-card-top { display:flex; justify-content:space-between; align-items:flex-start; gap:10px; margin-bottom:10px; }
-.welcome-review-card h3 { color:#eef0fc; font-size:15px; line-height:1.35; font-weight:680; }
-.welcome-review-card-top span {
-  flex:0 0 auto; padding:3px 8px; border:1px solid rgba(184,167,255,.28);
-  border-radius:7px; background:rgba(70,58,119,.3); color:#d6caff;
-  font-size:11px; font-weight:700; font-variant-numeric:tabular-nums;
-}
-.welcome-start {
-  display:flex; justify-content:space-between; align-items:center; gap:20px; margin-top:18px;
-  padding:20px 22px; border:1px solid rgba(167,180,232,.23); border-radius:15px;
-  background:linear-gradient(110deg,rgba(47,39,78,.88),rgba(24,38,57,.9));
-}
-.welcome-start h3 { color:#f0edff; font-size:16px; }
-.welcome-start p { margin-top:4px; color:#abb5c9; font-size:13px; }
-.welcome-start .primary { flex:0 0 auto; }
-@media(max-width:760px) {
-  .welcome-review-grid { grid-template-columns:repeat(2,minmax(0,1fr)); }
-}
 @media(max-width:600px) {
-  .welcome-guide,.welcome-review { margin-top:48px; }
-  .welcome-steps,.welcome-review-grid { grid-template-columns:1fr; gap:11px; }
+  .welcome-guide { margin-top:48px; }
+  .welcome-steps { grid-template-columns:1fr; gap:11px; }
   .welcome-step { padding:16px; }
-  .welcome-review-card { min-height:0; padding:16px; }
-  .welcome-start { align-items:flex-start; flex-direction:column; padding:18px; }
-  .welcome-start .primary { width:100%; }
 }

@@ -113,29 +113,6 @@ function WelcomeScreen({ onOpen }: { onOpen: (page: Page) => void }) {
         <p>Sarvam 105B powers agent planning and task actions. Saaras powers voice commands. Sarvam Translate and Mayura support translation. Bulbul v4 Pro reads explanations aloud. Book Assistant accepts permitted text PDFs and public Project Gutenberg books.</p>
       </div>
     </section>
-    <section className="welcome-review" aria-labelledby="welcome-review-title">
-      <div className="welcome-guide-heading">
-        <div className="eyebrow">HACKATHON REVIEW</div>
-        <h2 id="welcome-review-title">What judges can evaluate</h2>
-        <p>The project review scores five areas from 0 to 10. Here is what each means for TaskPilot.</p>
-      </div>
-      <div className="welcome-review-grid">
-        {[
-          ['Does it work?', '0–10', 'Complete a real flow: ask the agent to plan, review the created tasks, then track a focus session.'],
-          ['Sarvam depth', '0–10', 'Try the Sarvam 105B execution agent, multilingual voice input, translation, and Bulbul v4 Pro read-aloud.'],
-          ['Usefulness', '0–10', 'Bring a real goal or New Year resolution and use the plan, deadlines and focus timer to make progress.'],
-          ['Originality', '0–10', 'See how planning, execution, multilingual explanations and progress tracking come together in one workspace.'],
-          ['Polish', '0–10', 'Explore the responsive dashboard and follow the setup steps in the project README.'],
-        ].map(([title, score, description]) => <article className="welcome-review-card" key={title}>
-          <div className="welcome-review-card-top"><h3>{title}</h3><span>{score}</span></div>
-          <p>{description}</p>
-        </article>)}
-      </div>
-      <div className="welcome-start">
-        <div><h3>Ready to turn your goal into a plan?</h3><p>Open the agent to sign in and start your workspace.</p></div>
-        <button className="primary" onClick={() => onOpen('AI agent')}>Open AI agent <ArrowRight size={17} /></button>
-      </div>
-    </section>
   </main>
 }
 function AuthScreen({ onBack }: { onBack: () => void }) {
