@@ -117,3 +117,58 @@ input,select{background:rgba(10,16,31,.78);border-color:rgba(162,175,222,.24)}
   *,*::before,*::after{animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important}
   .scene-layer{transform:none}
 }
+
+/* Slow, decorative aurora stays behind the interface. */
+.main,.welcome-screen{position:relative;isolation:isolate;overflow:clip}
+.main::before,.welcome-screen::after{
+  content:"";position:absolute;z-index:-1;pointer-events:none;
+  inset:-8% -12% auto;height:min(850px,110%);opacity:.72;
+  background:
+    radial-gradient(ellipse at 70% 23%,rgba(122,87,255,.28),transparent 34%),
+    radial-gradient(ellipse at 28% 54%,rgba(39,177,208,.15),transparent 32%),
+    radial-gradient(ellipse at 83% 73%,rgba(211,92,180,.12),transparent 27%);
+  animation:taskpilot-aurora 20s ease-in-out infinite alternate;
+  will-change:transform,opacity;
+}
+.welcome-screen::after{height:100%;min-height:650px}
+@keyframes taskpilot-aurora{
+  0%{transform:translate3d(-2%,0,0) scale(1);opacity:.55}
+  50%{opacity:.82}
+  100%{transform:translate3d(4%,3%,0) scale(1.07);opacity:.65}
+}
+
+/* Raised faces, light rims and a short press response. */
+.primary,.hero-btn{
+  position:relative;isolation:isolate;overflow:hidden;
+  box-shadow:0 4px 0 #332574,0 9px 22px rgba(91,67,195,.35),inset 0 1px rgba(255,255,255,.23);
+  transition:transform .18s ease,box-shadow .18s ease,filter .18s ease;
+}
+.primary::after,.hero-btn::after{
+  content:"";position:absolute;inset:0;pointer-events:none;z-index:-1;
+  background:linear-gradient(110deg,transparent 22%,rgba(255,255,255,.2) 48%,transparent 70%);
+  transform:translateX(-110%);transition:transform .5s ease;
+}
+.welcome-card,.secondary,.icon-btn{
+  transition:transform .18s ease,box-shadow .18s ease,border-color .18s ease,background .18s ease;
+}
+.welcome-card{
+  box-shadow:0 3px 0 rgba(8,12,26,.8),0 9px 22px rgba(0,0,0,.18),inset 0 1px rgba(255,255,255,.06);
+}
+@media(hover:hover) and (pointer:fine){
+  .primary:not(:disabled):hover,.hero-btn:hover{
+    transform:translateY(-3px);filter:brightness(1.1);
+    box-shadow:0 7px 0 #332574,0 14px 28px rgba(110,82,228,.42),inset 0 1px rgba(255,255,255,.28);
+  }
+  .primary:not(:disabled):hover::after,.hero-btn:hover::after{transform:translateX(110%)}
+  .welcome-card:hover,.secondary:not(:disabled):hover,.icon-btn:not(:disabled):hover{
+    transform:translateY(-2px);box-shadow:0 7px 16px rgba(0,0,0,.24),inset 0 1px rgba(255,255,255,.08);
+  }
+}
+.primary:not(:disabled):active,.hero-btn:active,.welcome-card:active,.secondary:not(:disabled):active,.icon-btn:not(:disabled):active{
+  transform:translateY(2px);box-shadow:0 1px 0 #332574,0 3px 8px rgba(0,0,0,.2)
+}
+@media(prefers-reduced-motion:reduce){
+  .main::before,.welcome-screen::after{animation:none;will-change:auto}
+  .primary,.hero-btn,.welcome-card,.secondary,.icon-btn,
+  .primary::after,.hero-btn::after{transition:none!important;transform:none!important}
+}
