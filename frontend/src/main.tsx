@@ -1,12 +1,10 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { onAuthStateChanged, signInWithEmailAndPassword, createUserWithEmailAndPassword, signOut, type User } from 'firebase/auth'
-import { Activity, ArrowDownRight, ArrowRight, AudioLines, BarChart3, Bell, CalendarDays, Check, CheckCircle2, ChevronDown, ChevronRight, Circle, Clock3, Flame, LayoutDashboard, ListChecks, LogOut, Mic, Pause, Play, Plus, RotateCcw, Send, Sparkles, Target, Timer, Volume2, X, Zap } from 'lucide-react'
+import { Activity, ArrowDownRight, ArrowRight, AudioLines, BarChart3, Bell, CalendarDays, Check, CheckCircle2, ChevronDown, ChevronRight, Circle, Clock3, Flame, LayoutDashboard, ListChecks, LogOut, Mic, Pause, Play, Plus, RotateCcw, Send, MessageSquareText, Target, Timer, Volume2, X, ClipboardCheck } from 'lucide-react'
 import { auth, configured, request, type Task, type FocusLog, type AgentReply } from './api'
 import './style.css'
 import './workspace.css'
-import './immersive.css'
-import { ImmersiveVisual } from './ImmersiveVisual'
 
 type Page = 'Overview' | 'Tasks' | 'Focus mode' | 'Analytics' | 'AI agent'
 const languages = [
@@ -19,7 +17,7 @@ const languageOptions = () => languages.map(([code, name]) => <option key={code}
 const nav = [
   { name: 'Overview' as Page, icon: LayoutDashboard }, { name: 'Tasks' as Page, icon: ListChecks },
   { name: 'Focus mode' as Page, icon: Timer }, { name: 'Analytics' as Page, icon: BarChart3 },
-  { name: 'AI agent' as Page, icon: Sparkles },
+  { name: 'AI agent' as Page, icon: MessageSquareText },
 ]
 const day = (v: string | Date) => new Date(v).toLocaleDateString()
 const dateText = (v: string | null) => v ? new Date(v).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : 'Unscheduled'
@@ -33,7 +31,7 @@ function streakOf(tasks: Task[]) {
   return n
 }
 function Brand() {
-  return <div className="brand flex items-center"><div className="brand-mark"><Zap size={23} fill="currentColor" /></div><span>TaskPilot <b>AI</b></span></div>
+  return <div className="brand flex items-center"><div className="brand-mark"><ClipboardCheck size={22} /></div><span>TaskPilot <b>AI</b></span></div>
 }
 function ReplyText({ text }: { text: string }) {
   const inline = (s: string) => s.split(/(\*\*[^*]+\*\*|`[^`]+`)/g).map((part, i) =>
@@ -60,20 +58,19 @@ function WelcomeScreen({ onOpen }: { onOpen: (page: Page) => void }) {
   const features = [
     { page: 'Overview' as Page, icon: LayoutDashboard, title: 'Workspace overview', description: 'See your schedule and productivity snapshot.' },
     { page: 'Tasks' as Page, icon: ListChecks, title: 'Task manager', description: 'Organize priorities, deadlines and steps.' },
-    { page: 'AI agent' as Page, icon: Sparkles, title: 'AI execution agent', description: 'Turn your requests into actionable plans.' },
+    { page: 'AI agent' as Page, icon: MessageSquareText, title: 'AI agent', description: 'Turn your requests into actionable plans.' },
     { page: 'Focus mode' as Page, icon: Timer, title: 'Focus mode', description: 'Work through a timed focus session.' },
     { page: 'Analytics' as Page, icon: BarChart3, title: 'Productivity analytics', description: 'Review completion trends and streaks.' },
   ]
   return <main className="welcome-screen">
-    <header className="welcome-header"><Brand /><span>Personal execution workspace</span></header>
+    <header className="welcome-header"><Brand /><span>Personal task workspace</span></header>
     <section className="welcome-hero">
       <div className="welcome-copy">
         <div className="eyebrow">TASKPILOT AI</div>
-        <h1>Turn plans into progress.</h1>
-        <p>Plan tasks, focus on the next step and track your progress with a multilingual AI workspace.</p>
-        <button className="primary" onClick={() => onOpen('AI agent')}><Sparkles size={18} /> Open AI agent <ArrowRight size={17} /></button>
+        <h1>Your task workspace</h1>
+        <p>Organize tasks, schedule focus sessions and track your progress in one workspace.</p>
+        <button className="primary" onClick={() => onOpen('AI agent')}><MessageSquareText size={18} /> Open AI agent <ArrowRight size={17} /></button>
       </div>
-      <ImmersiveVisual />
     </section>
     <section className="welcome-resources" aria-label="Workspace features">
       <h2>Explore the workspace</h2>
@@ -98,7 +95,7 @@ function AuthScreen({ onBack }: { onBack: () => void }) {
   }
   return <main className="auth-screen"><div className="auth-card"><button className="text-btn welcome-back" onClick={onBack}>← Back to welcome</button><Brand /><div className="eyebrow">PERSONAL EXECUTION WORKSPACE</div>
     <h1>{register ? 'Create your workspace' : 'Welcome to TaskPilot'}</h1>
-    <p>Turn your intentions into a clear plan of action.</p>
+    <p>Access your personal task workspace.</p>
     {!configured && <div className="notice">Configure the Firebase values in frontend/.env to enable sign in. See README.</div>}
     <form onSubmit={submit}><label>Email<input type="email" required value={email} onChange={e => setEmail(e.target.value)} placeholder="you@example.com" /></label>
       <label>Password<input type="password" required minLength={6} value={password} onChange={e => setPassword(e.target.value)} placeholder="Your password" /></label>
@@ -344,12 +341,11 @@ function Workspace({ user, initialPage }: { user: User; initialPage: Page }) {
       {error && <div className="error banner">{error}<button onClick={() => setError('')}><X size={16} /></button></div>}
       {notice && <div className="toast">{notice} <button title="Read reminder aloud" onClick={() => void speak(notice)}><Volume2 size={15} /></button></div>}
       {page === 'Overview' && <>
-        <div className="heading"><div><div className="eyebrow"><span className="dot" /> EXECUTION OVERVIEW</div><h1>Your command center</h1><p>Plan clearly. Focus deeply. Get things done.</p></div>
+        <div className="heading"><div><div className="eyebrow"><span className="dot" /> EXECUTION OVERVIEW</div><h1>Workspace overview</h1><p>Review your tasks, schedule and recent activity.</p></div>
           <button className="primary" onClick={() => setModal(true)}><Plus size={18} /> New task</button></div>
-        <section className="hero"><div className="hero-content"><div className="hero-tag"><Sparkles size={14} /> SARVAM AI AGENT</div>
-          <h2>From intention to execution.</h2><p>Tell your agent what you need to accomplish. It can plan, prioritize and schedule your work.</p>
+        <section className="hero"><div className="hero-content"><div className="hero-tag"><MessageSquareText size={14} /> SARVAM AI AGENT</div>
+          <h2>Plan your next tasks</h2><p>Use the agent to plan, prioritize and schedule your work.</p>
           <button className="hero-btn" onClick={() => setPage('AI agent')}>Open AI agent <ArrowRight size={17} /></button></div>
-          <ImmersiveVisual compact />
         </section>
         <div className="section-label"><h2>Performance snapshot</h2><span>All time</span></div>
         <div className="stats">
@@ -378,7 +374,7 @@ function Workspace({ user, initialPage }: { user: User; initialPage: Page }) {
             ? <div className="empty"><strong>No matching tasks</strong><button className="text-btn" onClick={() => { setQuery(''); setStatusFilter('all'); setPriorityFilter('all') }}>Clear filters</button></div>
             : taskList([], true)}
         </section></>}
-      {page === 'AI agent' && <><div className="heading"><div><div className="eyebrow">SARVAM 105B</div><h1>AI execution agent</h1><p>Ask for a plan, create tasks or reschedule existing work.</p></div></div>
+      {page === 'AI agent' && <><div className="heading"><div><div className="eyebrow">SARVAM 105B</div><h1>AI agent</h1><p>Ask for a plan, create tasks or reschedule existing work.</p></div></div>
         <details className="panel product-tools">
           <summary>Language and document tools</summary>
           <div className="voice-settings">
@@ -409,7 +405,7 @@ function Workspace({ user, initialPage }: { user: User; initialPage: Page }) {
             <span>Up to 10 MB. Review imported text before sending it to the agent.</span>
           </div>
         </details>
-        <section className="panel agent-panel"><div className="voice-settings"><label htmlFor="reply-language">Reply language</label><select id="reply-language" value={responseLanguage} onChange={e => setResponseLanguage(e.target.value)}><option value="auto">Auto-detect</option>{languageOptions()}</select><label htmlFor="voice-style">Voice delivery</label><select id="voice-style" value={voiceStyle} onChange={e => setVoiceStyle(e.target.value as typeof voiceStyle)}><option value="calm">Calm</option><option value="standard">Standard</option><option value="expressive">Expressive</option></select><span>Bulbul Pro · Auto-detects native scripts. Select a reply language for Marathi or romanized text.</span></div><div className="chat-log" ref={chatLog} aria-live="polite">{!conversation.length && <div className="empty"><Sparkles size={28} /><strong>What would you like to accomplish?</strong><span>Choose a prompt to edit before sending.</span>
+        <section className="panel agent-panel"><div className="voice-settings"><label htmlFor="reply-language">Reply language</label><select id="reply-language" value={responseLanguage} onChange={e => setResponseLanguage(e.target.value)}><option value="auto">Auto-detect</option>{languageOptions()}</select><label htmlFor="voice-style">Voice delivery</label><select id="voice-style" value={voiceStyle} onChange={e => setVoiceStyle(e.target.value as typeof voiceStyle)}><option value="calm">Calm</option><option value="standard">Standard</option><option value="expressive">Expressive</option></select><span>Bulbul Pro · Auto-detects native scripts. Select a reply language for Marathi or romanized text.</span></div><div className="chat-log" ref={chatLog} aria-live="polite">{!conversation.length && <div className="empty"><MessageSquareText size={28} /><strong>What would you like to accomplish?</strong><span>Choose a prompt to edit before sending.</span>
           <div className="prompt-chips">{['Plan my week', 'Break a project into steps', 'Schedule a focus session'].map(s => <button key={s} onClick={() => { setAgentText(s); composeInput.current?.focus() }}>{s}</button>)}</div></div>}
           {conversation.map((m, i) => <div className={'bubble ' + m.role} key={i}><div className="bubble-label">{m.role === 'agent' ? 'TaskPilot' : 'You'}</div>{m.role === 'agent' ? <ReplyText text={m.text} /> : <p>{m.text}</p>}{m.role === 'agent' && <button className="text-btn" disabled={speaking} onClick={() => void speak(m.text, m.language || lang)}><Volume2 size={15} /> Read aloud</button>}</div>)}
           {busy && <div className="muted">Working…</div>}</div>
