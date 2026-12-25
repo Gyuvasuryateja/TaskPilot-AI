@@ -7,6 +7,7 @@ import './style.css'
 import './workspace.css'
 import './immersive.css'
 import './dashboard-refinement.css'
+import './welcome-guide.css'
 import { BookAssistant } from './BookAssistant'
 import { WebsiteAssistant } from './WebsiteAssistant'
 import { ImmersiveVisual } from './ImmersiveVisual'
@@ -89,6 +90,51 @@ function WelcomeScreen({ onOpen }: { onOpen: (page: Page) => void }) {
           <span className="welcome-icon"><Icon size={21} /></span>
           <span><strong>{title}</strong><small>{description}</small></span><ChevronRight size={17} />
         </button>)}</div>
+    </section>
+    <section className="welcome-guide" aria-labelledby="welcome-guide-title">
+      <div className="welcome-guide-heading">
+        <div className="eyebrow">BEFORE YOU SIGN IN</div>
+        <h2 id="welcome-guide-title">How TaskPilot helps you follow through</h2>
+        <p>Start with a goal. Turn it into doable steps, focus sessions and progress you can see.</p>
+      </div>
+      <div className="welcome-steps">
+        {[
+          ['01', 'Tell TaskPilot your goal', 'Type or speak a goal in English, Telugu, Hindi or another supported Indian language.'],
+          ['02', 'Get a practical plan', 'The Sarvam 105B agent can split work into tasks, set priorities and schedule next steps. Review the plan in your task list.'],
+          ['03', 'Work through one step', 'Choose a task, start Focus mode, mark steps complete and check your progress in Analytics.'],
+          ['04', 'Read and listen', 'Bring in a permitted text PDF or public book, or ask about a public website. Get an explanation in your selected language and hear it aloud.'],
+        ].map(([number, title, description]) => <article className="welcome-step" key={number}>
+          <span className="welcome-step-number">{number}</span>
+          <div><h3>{title}</h3><p>{description}</p></div>
+        </article>)}
+      </div>
+      <div className="welcome-sarvam-note">
+        <span className="welcome-sarvam-label">SARVAM IN THE WORKFLOW</span>
+        <p>Sarvam 105B powers agent planning and task actions. Saaras powers voice commands. Sarvam Translate and Mayura support translation. Bulbul v4 Pro reads explanations aloud. Book Assistant accepts permitted text PDFs and public Project Gutenberg books.</p>
+      </div>
+    </section>
+    <section className="welcome-review" aria-labelledby="welcome-review-title">
+      <div className="welcome-guide-heading">
+        <div className="eyebrow">HACKATHON REVIEW</div>
+        <h2 id="welcome-review-title">What judges can evaluate</h2>
+        <p>The project review scores five areas from 0 to 10. Here is what each means for TaskPilot.</p>
+      </div>
+      <div className="welcome-review-grid">
+        {[
+          ['Does it work?', '0–10', 'Complete a real flow: ask the agent to plan, review the created tasks, then track a focus session.'],
+          ['Sarvam depth', '0–10', 'Try the Sarvam 105B execution agent, multilingual voice input, translation, and Bulbul v4 Pro read-aloud.'],
+          ['Usefulness', '0–10', 'Bring a real goal or New Year resolution and use the plan, deadlines and focus timer to make progress.'],
+          ['Originality', '0–10', 'See how planning, execution, multilingual explanations and progress tracking come together in one workspace.'],
+          ['Polish', '0–10', 'Explore the responsive dashboard and follow the setup steps in the project README.'],
+        ].map(([title, score, description]) => <article className="welcome-review-card" key={title}>
+          <div className="welcome-review-card-top"><h3>{title}</h3><span>{score}</span></div>
+          <p>{description}</p>
+        </article>)}
+      </div>
+      <div className="welcome-start">
+        <div><h3>Ready to turn your goal into a plan?</h3><p>Open the agent to sign in and start your workspace.</p></div>
+        <button className="primary" onClick={() => onOpen('AI agent')}>Open AI agent <ArrowRight size={17} /></button>
+      </div>
     </section>
   </main>
 }
