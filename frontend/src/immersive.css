@@ -172,3 +172,68 @@ input,select{background:rgba(10,16,31,.78);border-color:rgba(162,175,222,.24)}
   .primary,.hero-btn,.welcome-card,.secondary,.icon-btn,
   .primary::after,.hero-btn::after{transition:none!important;transform:none!important}
 }
+
+/* Shared ambient layers sit behind every page and never receive input. */
+body{isolation:isolate;background:#080c18}
+#root{isolation:isolate;min-height:100vh}
+body::before,body::after,#root::before{
+  content:"";position:fixed;pointer-events:none;inset:-7%;z-index:-1;
+}
+body::before{
+  background:
+    radial-gradient(ellipse at 72% 16%,rgba(100,67,217,.25),transparent 34%),
+    radial-gradient(ellipse at 18% 43%,rgba(20,149,182,.15),transparent 32%),
+    radial-gradient(ellipse at 78% 76%,rgba(177,64,165,.12),transparent 29%),
+    radial-gradient(ellipse at 45% 96%,rgba(62,82,182,.12),transparent 36%);
+  animation:ambient-flow 32s ease-in-out infinite alternate;
+}
+body::after{
+  background-image:
+    radial-gradient(2px 2px at 8% 19%,#a9adf985,transparent),
+    radial-gradient(1px 1px at 21% 72%,#a9defa99,transparent),
+    radial-gradient(2px 2px at 33% 28%,#b5a6ff80,transparent),
+    radial-gradient(1px 1px at 44% 85%,#c4d3ff90,transparent),
+    radial-gradient(2px 2px at 57% 13%,#acb9ff80,transparent),
+    radial-gradient(1px 1px at 64% 59%,#8adcf580,transparent),
+    radial-gradient(2px 2px at 76% 36%,#d5a9ff80,transparent),
+    radial-gradient(1px 1px at 87% 78%,#a9defa99,transparent),
+    radial-gradient(2px 2px at 94% 48%,#b5a6ff80,transparent),
+    radial-gradient(1px 1px at 14% 92%,#c4d3ff90,transparent),
+    radial-gradient(1px 1px at 52% 41%,#acb9ff80,transparent),
+    radial-gradient(1px 1px at 38% 61%,#8adcf580,transparent);
+  opacity:.65;animation:ambient-dust 44s ease-in-out infinite alternate;
+}
+#root::before{
+  z-index:-1;opacity:.6;
+  background:
+    radial-gradient(circle 30px at 12% 32%,rgba(159,139,255,.17),rgba(99,77,214,.08) 45%,transparent 100%),
+    radial-gradient(circle 42px at 86% 22%,rgba(113,219,246,.17),rgba(44,147,191,.06) 48%,transparent 100%),
+    radial-gradient(circle 24px at 67% 78%,rgba(207,155,255,.16),rgba(136,79,215,.06) 48%,transparent 100%);
+  animation:ambient-orbs 38s ease-in-out infinite alternate;
+}
+@keyframes ambient-flow{
+  from{transform:translate3d(-2%,0,0) scale(1)}
+  to{transform:translate3d(4%,3%,0) scale(1.08)}
+}
+@keyframes ambient-dust{
+  from{transform:translate3d(0,2%,0)}
+  to{transform:translate3d(-3%,-3%,0)}
+}
+@keyframes ambient-orbs{
+  from{transform:perspective(900px) translate3d(-1%,1%,0) rotate(-2deg)}
+  to{transform:perspective(900px) translate3d(3%,-2%,18px) rotate(2deg)}
+}
+.main,.welcome-screen,.auth-screen{background:transparent}
+.main::before,.welcome-screen::after{content:none;animation:none;will-change:auto}
+.auth-screen{backdrop-filter:none}
+.shell .sidebar{background:linear-gradient(180deg,rgba(24,27,46,.94),rgba(13,19,34,.9))}
+@media(max-width:560px){
+  body::after,#root::before{opacity:.4}
+  body::before{animation-duration:44s}
+}
+@media(prefers-reduced-motion:reduce){
+  body::before,body::after,#root::before{animation:none!important;transform:none;will-change:auto}
+}
+@media(forced-colors:active),print{
+  body::before,body::after,#root::before{display:none}
+}
