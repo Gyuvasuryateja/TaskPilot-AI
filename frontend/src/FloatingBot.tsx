@@ -16,10 +16,11 @@ import {
   Zap,
 } from 'lucide-react'
 import './floating-bot.css'
+import { VoiceAgentControl } from './VoiceAgentControl'
 
 type BotMood = 'idle' | 'thinking' | 'speaking' | 'listening' | 'celebrate'
 type Persona = 'coach' | 'focus' | 'playful'
-type PanelTab = 'chat' | 'task' | 'timer'
+type PanelTab = 'chat' | 'task' | 'timer' | 'voice'
 
 type BotMessage = {
   id: string
@@ -874,7 +875,12 @@ export function FloatingBot({
             <button type="button" className={tab === 'timer' ? 'is-active' : ''} onClick={() => setTab('timer')}>
               {sprintRunning ? sprintLabel : 'Timer'}
             </button>
+            {mode === 'workspace' && <button type="button" className={tab === 'voice' ? 'is-active' : ''} onClick={() => setTab('voice')}>
+              Voice
+            </button>}
           </nav>
+
+          {tab === 'voice' && mode === 'workspace' && <VoiceAgentControl language={language} />}
 
           {tab === 'chat' && (
             <>

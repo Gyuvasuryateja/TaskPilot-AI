@@ -9,6 +9,7 @@
     "preview": "vite preview"
   },
   "dependencies": {
+    "@sarvam/voice-agents-sdk": "^0.0.42",
     "firebase": "^11.0.0",
     "lucide-react": "^0.468.0",
     "react": "^19.0.0",

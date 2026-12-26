@@ -10,6 +10,7 @@ export const auth = configured ? getAuth(initializeApp({
   appId: env.VITE_FIREBASE_APP_ID,
 })) : null
 const base = (env.VITE_API_URL || (env.DEV ? 'http://localhost:8000' : '')).replace(/\/$/, '')
+export const voiceAgentProxyBase = `${base}/voice-agent/`
 const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
 
 export async function request<T>(path: string, body?: unknown, method?: string): Promise<T> {

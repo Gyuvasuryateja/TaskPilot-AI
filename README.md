@@ -34,7 +34,7 @@ python -m venv .venv
 Copy-Item .env.example .env
 ```
 
-Fill in `backend/.env` with `SARVAM_API_KEY`, `FIREBASE_PROJECT_ID`, and `FIREBASE_CREDENTIALS_JSON`. The last value is the service account JSON as a single line. Alternatively, use Google Application Default Credentials with permission to access the Firebase project. If a root `.env` already contains `SARVAM_API_KEY`, the backend reads it as a fallback. Set `FRONTEND_ORIGIN=http://localhost:5173`.
+Fill in `backend/.env` with `SARVAM_API_KEY`, `SARVAM_VOICE_AGENT_API_KEY`, `FIREBASE_PROJECT_ID`, and `FIREBASE_CREDENTIALS_JSON`. The two Sarvam keys are separate: use the standard API key for model APIs and the Voice Agents key from Voice Agents → Settings → API Key for live sessions. The service account JSON is one line. Alternatively, use Google Application Default Credentials with permission to access Firebase. If a root `.env` already contains `SARVAM_API_KEY`, the backend reads it as a fallback. Set `FRONTEND_ORIGIN=http://localhost:5173`.
 
 ```powershell
 ./.venv/Scripts/python.exe -m uvicorn main:app --reload --port 8000
@@ -75,6 +75,7 @@ Read aloud uses Bulbul v4 Pro exclusively. The Expressive delivery option adds a
 - Mayura and Sarvam Translate translate short text into the header language.
 - Document AI extracts PDF text into the agent composer for review.
 - Content Studio Dubbing localizes user-provided study media into one target language, with audio and subtitle exports.
+- Voice Agents provides a separate live, two-way voice session in the floating TaskPilot bot. Its browser SDK requests a short-lived connection URL through an authenticated backend proxy; the dedicated Voice Agents key stays on the backend.
 
 To test on the deployed app, sign in and open **AI agent → Language and document tools**.
 Choose Saaras or Dictate, record a short command, review the transcript and send it.
@@ -89,8 +90,10 @@ is opt-in and requires permission from every speaker. At the published pay-as-yo
 dubbing is ₹40 per source minute per target language; actual account pricing may differ.
 
 The app uses Token Factory, Sarvam 105B, Prism, Saaras, Dictate, Mayura/Sarvam Translate,
-Bulbul v4 Pro, Document AI and the Content Studio Dubbing API. Voice Agents needs a
-configured, committed agent in a Sarvam workspace and is not yet connected here. Cowork is
+Bulbul v4 Pro, Document AI, Content Studio Dubbing and Sarvam Voice Agents. To try Voice Agents,
+sign in, open the floating bot, choose **Voice**, and start a live session. Allow microphone access;
+the session ends when you select **End voice session** or close the bot. Sarvam must have a committed
+version of the configured app, plus the separate Voice Agents key. Cowork is
 a separate Sarvam work-agent platform and has no direct role in TaskPilot’s current workflows.
 
 ```powershell
@@ -123,7 +126,7 @@ The recorded run is in `backend/bulbul-beta-report.json` in the repository.
 
 ### Render
 
-Create a web service from the repository using `render.yaml` or set the root directory to `backend`. Build with `pip install -r requirements.txt` and start with `uvicorn main:app --host 0.0.0.0 --port $PORT`. Set `SARVAM_API_KEY`, `FIREBASE_PROJECT_ID`, `FIREBASE_CREDENTIALS_JSON` and `FRONTEND_ORIGIN` in Render's environment settings. Use the deployed Vercel origin for the last value. The health endpoint is `/health`.
+Create a web service from the repository using `render.yaml` or set the root directory to `backend`. Build with `pip install -r requirements.txt` and start with `uvicorn main:app --host 0.0.0.0 --port $PORT`. Set `SARVAM_API_KEY`, `SARVAM_VOICE_AGENT_API_KEY`, `FIREBASE_PROJECT_ID`, `FIREBASE_CREDENTIALS_JSON` and `FRONTEND_ORIGIN` in Render's environment settings. Use the deployed Vercel origin for the last value. The health endpoint is `/health`.
 
 The in-process scheduler runs every minute while the service is awake. Free instances can sleep, so reminders and rescheduling may be delayed until the service wakes. For reliable unattended scheduling, use an always-on instance or a separately scheduled worker. Reminders are stored in the app inbox and displayed when the app is open. Email and push delivery are not included.
 

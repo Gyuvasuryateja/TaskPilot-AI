@@ -9,6 +9,9 @@ from contextlib import asynccontextmanager, suppress
 from functools import lru_cache
 from pathlib import Path
 from typing import Literal
+from urllib.error import HTTPError, URLError
+from urllib.parse import urlencode
+from urllib.request import Request, urlopen
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import firebase_admin
@@ -60,7 +63,7 @@ app.add_middleware(
     CORSMiddleware,
     allow_origins=os.getenv("FRONTEND_ORIGIN", "http://localhost:5173").split(","),
     allow_methods=["GET", "POST", "PATCH"],
-    allow_headers=["Authorization", "Content-Type"],
+    allow_headers=["Authorization", "Content-Type", "X-API-Key"],
 )
 
 
@@ -308,6 +311,51 @@ def sarvam(timeout=None):
     if not key:
         raise HTTPException(503, "Sarvam is not configured")
     return SarvamAI(api_subscription_key=key, **({"timeout": timeout} if timeout else {}))
+
+
+SARVAM_VOICE_AGENT = {
+    "org_id": "01a2a7e5-dd83-7367-8c42-d9c358224923",
+    "workspace_id": "01a2a7e5-dd88-7257-91ea-1bc1fc391f07",
+    "app_id": "Conversatio-8bd4cb55-be30",
+}
+
+
+@app.get("/voice-agent/orgs/{org_id}/workspaces/{workspace_id}/apps/{app_id}/url")
+def voice_agent_signed_url(
+    org_id: str,
+    workspace_id: str,
+    app_id: str,
+    interaction_type: str = "call",
+    version: int | None = None,
+    uid=Depends(user),
+):
+    # The browser SDK needs a short-lived signed WebSocket URL. Keep the
+    # Sarvam subscription key on this authenticated server-side proxy.
+    if (org_id, workspace_id, app_id) != tuple(SARVAM_VOICE_AGENT.values()):
+        raise HTTPException(404, "Voice agent not found")
+    if interaction_type != "call":
+        raise HTTPException(422, "Only voice calls are supported")
+    key = os.getenv("SARVAM_VOICE_AGENT_API_KEY")
+    if not key:
+        raise HTTPException(503, "Sarvam Voice Agents is not configured")
+    query = {"interaction_type": interaction_type}
+    if version is not None:
+        query["version"] = str(version)
+    upstream = "https://apps.sarvam.ai/api/app-runtime/" + (
+        f"orgs/{org_id}/workspaces/{workspace_id}/apps/{app_id}/url?{urlencode(query)}"
+    )
+    req = Request(upstream, headers={"X-API-Key": key}, method="GET")
+    try:
+        with urlopen(req, timeout=20) as response:
+            return json.loads(response.read())
+    except HTTPError as exc:
+        detail = exc.read().decode("utf-8", errors="replace")[:500]
+        log.warning("Sarvam Voice Agent signed URL request returned %s", exc.code)
+        raise HTTPException(exc.code if 400 <= exc.code < 500 else 502,
+                            detail or "Sarvam Voice Agent could not start") from None
+    except (URLError, TimeoutError, json.JSONDecodeError):
+        log.exception("Sarvam Voice Agent signed URL request failed")
+        raise HTTPException(502, "Could not connect to Sarvam Voice Agents") from None
 
 
 def tool(name, description, properties, required):
