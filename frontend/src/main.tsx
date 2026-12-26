@@ -11,6 +11,7 @@ import './welcome-guide.css'
 import { BookAssistant } from './BookAssistant'
 import { WebsiteAssistant } from './WebsiteAssistant'
 import { DubbingAssistant } from './DubbingAssistant'
+import { FloatingBot } from './FloatingBot'
 import { ImmersiveVisual } from './ImmersiveVisual'
 
 type Page = 'Overview' | 'Tasks' | 'Focus mode' | 'Analytics' | 'AI agent' | 'Book Assistant' | 'Website Assistant' | 'Study media'
@@ -137,6 +138,7 @@ function WelcomeScreen({ onOpen }: { onOpen: (page: Page) => void }) {
         </div>
       </div>
     </section>
+    <FloatingBot mode="guest" onOpenWorkspace={target => onOpen((target as Page) || 'AI agent')} />
   </main>
 }
 function AuthScreen({ onBack }: { onBack: () => void }) {
@@ -535,6 +537,39 @@ function Workspace({ user, initialPage }: { user: User; initialPage: Page }) {
         </section></>}
       {page === 'Analytics' && <Analytics tasks={tasks} logs={logs} streak={streak} />}
     </div></main>
+    <FloatingBot
+      mode="workspace"
+      pendingCount={pending.length}
+      dueTodayCount={todayTasks.length}
+      speaking={speaking}
+      language={lang}
+      onNavigate={target => setPage(target as Page)}
+      onAskAgent={async text => {
+        const result = await request<AgentReply>('/agent', {
+          message: text, timezone: zone,
+          response_language: responseLanguage === 'auto' ? lang : responseLanguage,
+        })
+        await refresh()
+        return { reply: result.reply, language: result.language }
+      }}
+      onCreateTask={async task => {
+        await request('/tasks', { ...task, steps: [] })
+        await refresh()
+      }}
+      onLogFocus={async seconds => {
+        await request('/focus', { seconds, task_id: null })
+        await refresh()
+      }}
+      onTranscribe={async (blob, filename) => {
+        const form = new FormData()
+        form.append('file', blob, filename)
+        form.append('language', lang)
+        const result = await request<{ text: string }>(speechEngine === 'dictate' ? '/dictate' : '/transcribe', form)
+        return result.text
+      }}
+      onSpeak={(text, speechLanguage) => speak(text, speechLanguage || lang)}
+      onStopSpeaking={stopSpeaking}
+    />
     {modal && <TaskModal close={() => setModal(false)} saved={refresh} />}
   </div>
 }
