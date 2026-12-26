@@ -3,6 +3,7 @@ import json
 import logging
 import os
 import re
+import tempfile
 from datetime import datetime, timedelta, timezone
 from contextlib import asynccontextmanager, suppress
 from functools import lru_cache
@@ -574,6 +575,81 @@ def document_status(job_id: str, uid=Depends(user)):
     except Exception:
         log.exception("Document status failed")
         raise HTTPException(502, "Could not retrieve the document result.") from None
+
+
+@app.post("/dubbing/start")
+def start_dubbing(
+    file: UploadFile = File(...), source_language: str = Form("auto"),
+    target_language: str = Form(...), preserve_voice: bool = Form(False), uid=Depends(user),
+):
+    allowed = {"en-IN", "bn-IN", "gu-IN", "hi-IN", "kn-IN", "ml-IN", "mr-IN", "or-IN", "pa-IN", "ta-IN", "te-IN", "as-IN"}
+    ext = Path(file.filename or "").suffix.lower()
+    if ext not in {".mp4", ".mov", ".mkv", ".webm", ".avi", ".flv", ".wmv", ".wav", ".mp3", ".m4a"}:
+        raise HTTPException(415, "Upload a supported video or audio file.")
+    if source_language != "auto" and source_language not in allowed:
+        raise HTTPException(422, "Unsupported source language.")
+    if target_language not in allowed:
+        raise HTTPException(422, "Unsupported target language.")
+    if source_language != "auto" and source_language == target_language:
+        raise HTTPException(422, "Choose a different target language.")
+    content = file.file.read(100_000_001)
+    if not content or len(content) > 100_000_000:
+        raise HTTPException(413, "The media file must be between 1 byte and 100 MB.")
+    temp_path = None
+    try:
+        with tempfile.NamedTemporaryFile(suffix=ext, delete=False) as temp:
+            temp.write(content)
+            temp_path = Path(temp.name)
+        client = sarvam(timeout=180)
+        media_name = Path(file.filename or "study-media").name[:180]
+        output_type = "video" if ext in {".mp4", ".mov", ".mkv", ".webm", ".avi", ".flv", ".wmv"} else "audio"
+        options = {"voice_cloning": True, "num_speakers": -1} if preserve_voice else {
+            "voice_cloning": False, "voice_id": "ishita", "num_speakers": 1, "pace_preset": "slow"}
+        created = client.dubbing.create(
+            source_language_code=source_language, target_language_codes=[target_language],
+            export_options=[output_type, "srt"], job_name=media_name, **options,
+        )
+        job_id = created.data.job_id
+        user_ref(uid).collection("dubbing_jobs").document(job_id).set({
+            "created": now(), "filename": media_name, "target_language": target_language,
+        })
+        client.dubbing.upload(created.data.upload_url, temp_path)
+        client.dubbing.start(job_id=job_id)
+        return {"job_id": job_id, "status": "queued"}
+    except HTTPException:
+        raise
+    except Exception:
+        log.exception("Content Studio dubbing job failed to start")
+        raise HTTPException(502, "Could not start dubbing. Check Sarvam access and try again.") from None
+    finally:
+        if temp_path:
+            temp_path.unlink(missing_ok=True)
+
+
+@app.get("/dubbing/{job_id}")
+def dubbing_status(job_id: str, uid=Depends(user)):
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,100}", job_id):
+        raise HTTPException(422, "Invalid job ID")
+    if not user_ref(uid).collection("dubbing_jobs").document(job_id).get().exists:
+        raise HTTPException(404, "Dubbing job not found")
+    try:
+        client = sarvam(timeout=70).dubbing
+        job = client.get_live_status(job_id=job_id).data
+        exports = []
+        if job.status in {"completed", "partial_failure"}:
+            result = client.get_export_status(job_id=job_id, limit=100).data.exports or []
+            exports = [{"language": item.target_language, "type": item.export_type,
+                        "status": item.status,
+                        "url": item.download_url if item.status == "completed" and not item.is_stale else None}
+                       for item in result]
+        return {"status": job.status, "progress": job.progress or 0,
+                "step": job.current_step_label or "Processing", "error": job.error_message,
+                "exports": exports}
+    except HTTPException:
+        raise
+    except Exception:
+        log.exception("Content Studio dubbing status failed")
+        raise HTTPException(502, "Could not retrieve dubbing progress.") from None
 
 
 from book_assistant import create_book_router

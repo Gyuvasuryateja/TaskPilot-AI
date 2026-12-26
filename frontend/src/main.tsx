@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { onAuthStateChanged, signInWithEmailAndPassword, createUserWithEmailAndPassword, signOut, type User } from 'firebase/auth'
-import { Activity, ArrowDownRight, ArrowRight, AudioLines, BarChart3, Bell, CalendarDays, Check, CheckCircle2, ChevronDown, ChevronRight, Circle, Clock3, Flame, LayoutDashboard, ListChecks, LogOut, Mic, Pause, Play, Plus, RotateCcw, Send, MessageSquareText, Target, Timer, Volume2, X, ClipboardCheck, BookOpen, Globe } from 'lucide-react'
+import { Activity, ArrowDownRight, ArrowRight, AudioLines, BarChart3, Bell, CalendarDays, Check, CheckCircle2, ChevronDown, ChevronRight, Circle, Clock3, Flame, LayoutDashboard, ListChecks, LogOut, Mic, Pause, Play, Plus, RotateCcw, Send, MessageSquareText, Target, Timer, Volume2, X, ClipboardCheck, BookOpen, Globe, Clapperboard } from 'lucide-react'
 import { auth, configured, request, type Task, type FocusLog, type AgentReply } from './api'
 import './style.css'
 import './workspace.css'
@@ -10,9 +10,10 @@ import './dashboard-refinement.css'
 import './welcome-guide.css'
 import { BookAssistant } from './BookAssistant'
 import { WebsiteAssistant } from './WebsiteAssistant'
+import { DubbingAssistant } from './DubbingAssistant'
 import { ImmersiveVisual } from './ImmersiveVisual'
 
-type Page = 'Overview' | 'Tasks' | 'Focus mode' | 'Analytics' | 'AI agent' | 'Book Assistant' | 'Website Assistant'
+type Page = 'Overview' | 'Tasks' | 'Focus mode' | 'Analytics' | 'AI agent' | 'Book Assistant' | 'Website Assistant' | 'Study media'
 const languages = [
   ['en-IN', 'English'], ['bn-IN', 'Bengali · বাংলা'], ['gu-IN', 'Gujarati · ગુજરાતી'],
   ['hi-IN', 'Hindi · हिन्दी'], ['kn-IN', 'Kannada · ಕನ್ನಡ'], ['ml-IN', 'Malayalam · മലയാളം'],
@@ -26,6 +27,7 @@ const nav = [
   { name: 'AI agent' as Page, icon: MessageSquareText },
   { name: 'Book Assistant' as Page, icon: BookOpen },
   { name: 'Website Assistant' as Page, icon: Globe },
+  { name: 'Study media' as Page, icon: Clapperboard },
 ]
 const day = (v: string | Date) => new Date(v).toLocaleDateString()
 const dateText = (v: string | null) => v ? new Date(v).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : 'Unscheduled'
@@ -69,8 +71,21 @@ function WelcomeScreen({ onOpen }: { onOpen: (page: Page) => void }) {
     { page: 'AI agent' as Page, icon: MessageSquareText, title: 'AI execution agent', description: 'Turn your requests into actionable plans.' },
     { page: 'Website Assistant' as Page, icon: Globe, title: 'Website Assistant', description: 'Explore public websites with spoken explanations.' },
     { page: 'Book Assistant' as Page, icon: BookOpen, title: 'Book Assistant', description: 'Summarize books and listen to explanations.' },
+    { page: 'Study media' as Page, icon: Clapperboard, title: 'Study media localizer', description: 'Dub a lecture into a selected Indian language.' },
     { page: 'Focus mode' as Page, icon: Timer, title: 'Focus mode', description: 'Work through a timed focus session.' },
     { page: 'Analytics' as Page, icon: BarChart3, title: 'Productivity analytics', description: 'Review completion trends and streaks.' },
+  ]
+  const sarvamProducts = [
+    { icon: MessageSquareText, title: 'Sarvam 105B', detail: 'Plans work and uses task tools to create or schedule tasks.' },
+    { icon: Activity, title: 'Token Factory', detail: 'Serves TaskPilot’s 105B reasoning and Prism decision calls.' },
+    { icon: Target, title: 'Sarvam Prism', detail: 'Suggests task priorities and supplies confidence scores.' },
+    { icon: Mic, title: 'Saaras', detail: 'Turns recorded voice commands into text.' },
+    { icon: AudioLines, title: 'Dictate', detail: 'Offers another transcription path for recorded speech.' },
+    { icon: Globe, title: 'Mayura', detail: 'Translate text into native Indian scripts.' },
+    { icon: Globe, title: 'Sarvam Translate', detail: 'Translate short text into your selected language.' },
+    { icon: Volume2, title: 'Bulbul v4 Pro', detail: 'Reads agent, book and website explanations aloud.' },
+    { icon: ClipboardCheck, title: 'Document AI', detail: 'Extracts PDF text for review and agent context.' },
+    { icon: Clapperboard, title: 'Content Studio', detail: 'Dubs user-provided lectures into local-language audio and subtitles.' },
   ]
   return <main className="welcome-screen">
     <header className="welcome-header"><Brand /><span>Personal execution workspace</span></header>
@@ -108,9 +123,18 @@ function WelcomeScreen({ onOpen }: { onOpen: (page: Page) => void }) {
           <div><h3>{title}</h3><p>{description}</p></div>
         </article>)}
       </div>
-      <div className="welcome-sarvam-note">
-        <span className="welcome-sarvam-label">SARVAM IN THE WORKFLOW</span>
-        <p>Sarvam 105B powers agent planning and task actions. Saaras powers voice commands. Sarvam Translate and Mayura support translation. Bulbul v4 Pro reads explanations aloud. Book Assistant accepts permitted text PDFs and public Project Gutenberg books.</p>
+      <div className="welcome-sarvam-products">
+        <div className="welcome-guide-heading">
+          <div className="eyebrow">SARVAM IN THE WORKFLOW</div>
+          <h2>Ten Sarvam resources, each with a job</h2>
+          <p>TaskPilot uses Sarvam for planning, task decisions, voice, translation, document intake and study-media dubbing.</p>
+        </div>
+        <div className="welcome-sarvam-grid">
+          {sarvamProducts.map(({ icon: Icon, title, detail }) => <article className="welcome-product-card" key={title}>
+            <span className="welcome-product-icon"><Icon size={18} /></span>
+            <div><h3>{title}</h3><p>{detail}</p></div>
+          </article>)}
+        </div>
       </div>
     </section>
   </main>
@@ -455,6 +479,7 @@ function Workspace({ user, initialPage }: { user: User; initialPage: Page }) {
         </section></>}
       {page === 'Website Assistant' && <WebsiteAssistant language={lang} speak={speak} speaking={speaking} stopSpeaking={stopSpeaking} />}
       {page === 'Book Assistant' && <BookAssistant language={lang} speak={speak} speaking={speaking} stopSpeaking={stopSpeaking} />}
+      {page === 'Study media' && <DubbingAssistant />}
       {page === 'AI agent' && <><div className="heading"><div><div className="eyebrow">SARVAM 105B</div><h1>AI execution agent</h1><p>Ask for a plan, create tasks or reschedule existing work.</p></div></div>
         <details className="panel product-tools">
           <summary>Language and document tools</summary>

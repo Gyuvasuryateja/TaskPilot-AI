@@ -1,0 +1,32 @@
+.dubbing-panel { display:grid; gap:20px; }
+.dubbing-intro { display:flex; align-items:flex-start; gap:13px; }
+.dubbing-icon { display:grid; place-items:center; width:42px; height:42px; flex:0 0 42px; border-radius:12px; color:#c9bcff; background:rgba(102,79,180,.24); border:1px solid rgba(175,156,255,.28); }
+.dubbing-intro h2 { color:#f0efff; font-size:19px; font-weight:700; }
+.dubbing-intro p { margin-top:5px; color:var(--ink-muted); font-size:13px; line-height:1.55; }
+.dubbing-panel form { display:grid; gap:16px; max-width:760px; }
+.dubbing-upload { display:grid; gap:10px; padding:18px; border:1px dashed #657295; border-radius:13px; background:#131b2a; color:#e7e8f4; }
+.dubbing-upload > span { display:flex; align-items:center; gap:9px; font-weight:650; }
+.dubbing-upload input { width:100%; min-width:0; color:#c5cde0; }
+.dubbing-upload small { color:#9da9c0; font-size:12px; line-height:1.5; }
+.dubbing-controls { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:13px; }
+.dubbing-controls label { display:grid; gap:7px; color:#cbd2e4; font-size:13px; font-weight:620; }
+.dubbing-controls select { width:100%; min-width:0; padding:11px 12px; border:1px solid var(--edge); border-radius:10px; background:#111827; color:#e8eafb; font:inherit; }
+.dubbing-check { display:flex; align-items:flex-start; gap:9px; color:#d3daea; font-size:13px; line-height:1.5; }
+.dubbing-check input { margin-top:3px; accent-color:#9678ff; }
+.dubbing-consent { margin-top:-10px; color:#aeb9ce; font-size:12px; line-height:1.55; }
+.dubbing-billing { padding:13px 15px; border:1px solid rgba(226,176,99,.32); border-left:3px solid #d8a85e; border-radius:10px; background:rgba(81,58,30,.2); }
+.dubbing-billing strong { color:#f1d49b; font-size:12px; }
+.dubbing-billing p { margin-top:5px; color:#c7c4c0; font-size:12px; line-height:1.55; }
+.dubbing-panel form > .primary { justify-self:start; display:inline-flex; align-items:center; gap:8px; }
+.dubbing-spin { animation:dubbing-spin 1s linear infinite; }
+@keyframes dubbing-spin { to { transform:rotate(360deg); } }
+.dubbing-progress { display:grid; gap:7px; max-width:760px; }
+.dubbing-progress > div { display:flex; justify-content:space-between; gap:12px; color:#dfe3f2; font-size:13px; }
+.dubbing-progress progress { width:100%; height:8px; accent-color:#9b80ff; }
+.dubbing-progress small { color:#929db4; font-size:11px; }
+.dubbing-outputs { margin-top:16px; }
+.dubbing-download { display:flex; justify-content:space-between; align-items:center; gap:14px; padding:13px 15px; border:1px solid var(--edge); border-radius:10px; background:#131b2a; color:#e8eafb; text-decoration:none; }
+.dubbing-download + .dubbing-download { margin-top:9px; }
+.dubbing-download span { display:flex; align-items:center; gap:9px; }
+.dubbing-download small { color:#abb6cc; }
+@media(max-width:600px) { .dubbing-controls { grid-template-columns:1fr; } .dubbing-download { align-items:flex-start; flex-direction:column; gap:6px; } }

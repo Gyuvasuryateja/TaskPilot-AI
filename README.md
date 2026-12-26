@@ -74,6 +74,7 @@ Read aloud uses Bulbul v4 Pro exclusively. The Expressive delivery option adds a
 - Sarvam Prism suggests a task priority. Apply the suggestion manually from Tasks.
 - Mayura and Sarvam Translate translate short text into the header language.
 - Document AI extracts PDF text into the agent composer for review.
+- Content Studio Dubbing localizes user-provided study media into one target language, with audio and subtitle exports.
 
 To test on the deployed app, sign in and open **AI agent → Language and document tools**.
 Choose Saaras or Dictate, record a short command, review the transcript and send it.
@@ -82,10 +83,15 @@ enter text and select Translate. Upload a PDF up to 10 MB, then select Check doc
 until processing completes. Review the imported text before sending it to the agent.
 In Tasks, select Prism triage on a pending task and optionally Apply the suggestion.
 Use Read aloud on an agent reply to test Bulbul Pro.
+Open **Study media**, upload a recording you have rights to use, choose a target language,
+accept the billable request and wait for the dubbed audio and SRT links. Voice preservation
+is opt-in and requires permission from every speaker. At the published pay-as-you-go API rate,
+dubbing is ₹40 per source minute per target language; actual account pricing may differ.
 
-Voice Agents, Content Studio and Cowork are separate Sarvam platforms. TaskPilot does not
-embed or claim to use those platforms. Voice Agents can require separate workspace and
-telephony setup. The current app uses its own agent orchestration and the APIs listed above.
+The app uses Token Factory, Sarvam 105B, Prism, Saaras, Dictate, Mayura/Sarvam Translate,
+Bulbul v4 Pro, Document AI and the Content Studio Dubbing API. Voice Agents needs a
+configured, committed agent in a Sarvam workspace and is not yet connected here. Cowork is
+a separate Sarvam work-agent platform and has no direct role in TaskPilot’s current workflows.
 
 ```powershell
 cd frontend
