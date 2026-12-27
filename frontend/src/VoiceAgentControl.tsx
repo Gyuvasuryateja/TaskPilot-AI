@@ -25,6 +25,61 @@ const voiceApp = {
   appId: 'Conversatio-8bd4cb55-be30',
 }
 
+class StableBrowserAudioInterface extends BrowserAudioInterface {
+  private readonly playbackPrebufferMs = 1000
+  private pendingAudio: Array<{ audio: Uint8Array; sampleRate: number; durationMs: number }> = []
+  private pendingDurationMs = 0
+  private scheduledUntilMs = 0
+  private drainQueue = Promise.resolve()
+  private playbackStarted = false
+
+  override async start(inputCallback: (audioData: Uint8Array, frameCount: number) => Promise<void>) {
+    this.resetPlaybackBuffer()
+    await super.start(inputCallback)
+  }
+
+  override output(audio: Uint8Array, sampleRate = 16000): Promise<void> {
+    const durationMs = audio.byteLength / 2 / sampleRate * 1000
+    this.pendingAudio.push({ audio: audio.slice(), sampleRate, durationMs })
+    this.pendingDurationMs += durationMs
+    if (!this.playbackStarted && this.pendingDurationMs < this.playbackPrebufferMs) return Promise.resolve()
+    this.playbackStarted = true
+    this.drainQueue = this.drainQueue.catch(() => undefined).then(() => this.flushPendingAudio())
+    return this.drainQueue
+  }
+
+  override interrupt() {
+    this.resetPlaybackBuffer()
+    super.interrupt()
+  }
+
+  override async stop() {
+    this.resetPlaybackBuffer()
+    await super.stop()
+  }
+
+  private async flushPendingAudio() {
+    while (this.pendingAudio.length > 0) {
+      const now = performance.now()
+      if (this.scheduledUntilMs <= now) this.scheduledUntilMs = now
+      if (this.scheduledUntilMs - now > this.playbackPrebufferMs) break
+      const next = this.pendingAudio.shift()
+      if (!next) break
+      await super.output(next.audio, next.sampleRate)
+      this.pendingDurationMs = Math.max(0, this.pendingDurationMs - next.durationMs)
+      this.scheduledUntilMs += next.durationMs
+    }
+  }
+
+  private resetPlaybackBuffer() {
+    this.pendingAudio = []
+    this.pendingDurationMs = 0
+    this.scheduledUntilMs = 0
+    this.playbackStarted = false
+    this.drainQueue = Promise.resolve()
+  }
+}
+
 const stateLabel: Record<AgentState, string> = {
   [AgentState.IDLE]: 'Ready when you are',
   [AgentState.CONNECTING]: 'Connecting to your voice agent…',
@@ -125,7 +180,7 @@ export function VoiceAgentControl({ language }: { language: string }) {
           output_sample_rate: 16000,
           initial_language_name: languageName(language) as InteractionConfig['initial_language_name'],
         },
-        audioInterface: new BrowserAudioInterface(),
+        audioInterface: new StableBrowserAudioInterface(),
         stateCallback: next => {
           setState(next)
           resetIdleTimer()
