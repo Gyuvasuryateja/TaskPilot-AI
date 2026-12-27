@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Literal
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
-from urllib.request import Request, urlopen
+from urllib.request import Request as URLRequest, urlopen
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import firebase_admin
@@ -706,7 +706,7 @@ def voice_agent_signed_url(
     upstream = "https://apps.sarvam.ai/api/app-runtime/" + (
         f"orgs/{org_id}/workspaces/{workspace_id}/apps/{app_id}/url?{urlencode(query)}"
     )
-    req = Request(upstream, headers={"X-API-Key": key}, method="GET")
+    req = URLRequest(upstream, headers={"X-API-Key": key}, method="GET")
     try:
         with urlopen(req, timeout=20) as response:
             return json.loads(response.read())
