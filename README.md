@@ -21,6 +21,24 @@ TaskPilot is a personal execution workspace for Sarvam AI Hackathon Resolution 0
 
 All dashboard metrics come from stored user activity. A new account starts empty. Voice recordings are sent to Sarvam only after the user stops recording. Spoken reminders are played on request.
 
+## Sarvam resources used
+
+| Sarvam resource | TaskPilot use |
+| --- | --- |
+| Sarvam 105B | Plans goals, reasons over task context, and uses task tools. It also explains book sections. |
+| Token Factory | Runs supported chat models and `embeddinggemma-2` embeddings for saved-knowledge search. |
+| Sarvam Prism | Recommends task priorities with confidence scores. |
+| Saaras v4 | Transcribes recorded voice commands. |
+| Dictate | Provides the alternate speech-to-text route. |
+| Bulbul v4 Pro | Reads agent, book and website explanations aloud. |
+| Mayura and Sarvam Translate | Translate text into supported Indian languages and native scripts. |
+| Document AI | Extracts text from user-provided PDFs for review and agent context. |
+| Voice Agents | Powers live two-way voice sessions through an authenticated backend proxy. |
+| Content Studio | Dubs user-provided study media into a selected target language. |
+| Managed Agents | Runs TaskPilot's persistent lead agent and specialist delegation workflow. |
+
+TaskPilot also exposes an optional authenticated MCP connector for Sarvam Cowork. It lets a user-configured Cowork session call TaskPilot task tools; it is not a direct Sarvam model API call and only becomes active after the connector is configured in Cowork.
+
 ## Prerequisites
 
 Python 3.11 or newer, Node.js 20 or newer, a Sarvam API key and a Firebase project are required. Sarvam requests may consume credits.
@@ -95,12 +113,10 @@ accept the billable request and wait for the dubbed audio and SRT links. Voice p
 is opt-in and requires permission from every speaker. At the published pay-as-you-go API rate,
 dubbing is ₹40 per source minute per target language; actual account pricing may differ.
 
-The app uses Token Factory, Sarvam 105B, Prism, Saaras, Dictate, Mayura/Sarvam Translate,
-Bulbul v4 Pro, Document AI, Content Studio Dubbing and Sarvam Voice Agents. To try Voice Agents,
-sign in, open the floating bot, choose **Voice**, and start a live session. Allow microphone access;
-the session ends when you select **End voice session** or close the bot. Sarvam must have a committed
-version of the configured app, plus the separate Voice Agents key. Cowork is
-a separate Sarvam work-agent platform and has no direct role in TaskPilot’s current workflows.
+To try Voice Agents, sign in, open the floating bot, choose **Voice**, and start a live session.
+Allow microphone access; the session ends when you select **End voice session** or leave it idle
+for 15 seconds. Sarvam must have a committed version of the configured app,
+plus the separate Voice Agents key. The optional Cowork connector setup is documented in Deployment.
 
 ```powershell
 cd frontend
