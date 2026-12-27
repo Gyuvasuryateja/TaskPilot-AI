@@ -44,6 +44,8 @@ export function VoiceAgentControl({ language }: { language: string }) {
   const [wakeError, setWakeError] = useState('')
   const wakeRef = useRef<WakeRecognition | null>(null)
   const wakeArmed = useRef(false)
+  const startAction = useRef<() => void>(() => undefined)
+  const stopAction = useRef<() => void>(() => undefined)
 
   function stopWakeWord() {
     wakeArmed.current = false
@@ -131,6 +133,19 @@ export function VoiceAgentControl({ language }: { language: string }) {
     catch { setError('The session could not close cleanly. You can start a new session.') }
     finally { setState(AgentState.IDLE); setBusy(false) }
   }
+
+  startAction.current = () => { void start() }
+  stopAction.current = () => { void stop() }
+  useEffect(() => {
+    const onStart = () => startAction.current()
+    const onStop = () => stopAction.current()
+    window.addEventListener('taskpilot:start-voice', onStart)
+    window.addEventListener('taskpilot:stop-voice', onStop)
+    return () => {
+      window.removeEventListener('taskpilot:start-voice', onStart)
+      window.removeEventListener('taskpilot:stop-voice', onStop)
+    }
+  }, [])
 
   async function enableWakeWord() {
     if (busy || agentRef.current || wakeArmed.current) return
@@ -223,7 +238,7 @@ export function VoiceAgentControl({ language }: { language: string }) {
     <small>Wake listening stays on only while enabled and TaskPilot is open. Your browser may process wake-word audio online. Internet and microphone access are required.</small>
     <div className="tp-wake-toggle-row">
       <div><strong>Hey TaskPilot</strong><span>Wake phrase</span></div>
-      <button type="button" role="switch" aria-checked={wakeEnabled} aria-label={'Hey TaskPilot wake phrase ' + (wakeEnabled ? 'on' : 'off')}
+      <button type="button" role="switch" aria-checked={wakeEnabled} aria-label={'Hey TaskPilot wake phrase ' + (wakeEnabled ? 'on' : 'off')} title={wakeError || 'Toggle Hey TaskPilot wake phrase'}
         className={'tp-wake-toggle ' + (wakeEnabled ? 'is-on' : '')} disabled={busy || active}
         onClick={() => wakeEnabled ? stopWakeWord() : void enableWakeWord()}>
         <span>{wakeEnabled ? 'ON' : 'OFF'}</span><i />

@@ -55,6 +55,9 @@
 .tp-bot-send:disabled,.tp-bot-mic:disabled { opacity:.5; cursor:not-allowed; }
 .tp-bot-pane { display:grid; gap:13px; padding:15px; overflow:auto; }
 .tp-voice-agent { display:grid; gap:12px; padding:15px; overflow:auto; }
+.tp-voice-agent-shortcut { display:grid; gap:10px; padding:15px; }
+.tp-voice-agent-shortcut strong { color:var(--ink); font-size:14px; }
+.tp-voice-agent-shortcut p { margin:0; color:var(--ink-muted); font-size:12px; line-height:1.5; }
 .tp-voice-agent-heading { display:flex; align-items:center; gap:10px; }
 .tp-voice-agent-heading h3 { margin:0; color:#f0edff; font-size:14px; }
 .tp-voice-agent-heading p,.tp-voice-agent-copy { margin:3px 0 0; color:#aab4ca; font-size:11px; line-height:1.5; }
@@ -183,6 +186,14 @@
 .tp-wake-dot,.tp-wake-toggle.is-on i{background:var(--teal)}
 .tp-wake-toggle{background:var(--bg-surface-soft);border-color:var(--border-strong);color:var(--ink-secondary)}
 .tp-wake-toggle.is-on{background:var(--teal-soft);border-color:var(--teal-border);color:var(--teal)}
+.sidebar-wake-control { margin:-14px 10px 20px; }
+.sidebar-wake-control .tp-voice-agent { display:block; padding:0; overflow:visible; }
+.sidebar-wake-control .tp-voice-agent>:not(.tp-wake-toggle-row) { display:none; }
+.sidebar-wake-control .tp-wake-toggle-row { margin:0; padding:9px 0; border:0; }
+.sidebar-wake-control .tp-wake-toggle-row>div { gap:3px; }
+.sidebar-wake-control .tp-wake-toggle-row strong { font-size:12px; }
+.sidebar-wake-control .tp-wake-toggle-row span { font-size:10px; }
+.sidebar-wake-control .tp-wake-toggle { min-width:66px; height:29px; cursor:pointer; }
 
 /* Keep the voice controls easy to read in both studio themes. */
 .tp-bot-tabs button{color:var(--ink-muted)}

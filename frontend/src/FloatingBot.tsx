@@ -16,7 +16,6 @@ import {
   Zap,
 } from 'lucide-react'
 import './floating-bot.css'
-import { VoiceAgentControl } from './VoiceAgentControl'
 
 type BotMood = 'idle' | 'thinking' | 'speaking' | 'listening' | 'celebrate'
 type Persona = 'coach' | 'focus' | 'playful'
@@ -273,6 +272,15 @@ export function FloatingBot({
     y: floorY(),
   })
   const [pos, setPos] = useState(defaultPos)
+
+  useEffect(() => {
+    const openVoice = () => {
+      setTab('voice')
+      setOpen(true)
+    }
+    window.addEventListener('taskpilot:open-voice', openVoice)
+    return () => window.removeEventListener('taskpilot:open-voice', openVoice)
+  }, [])
 
   const greetingFor = (p: Persona): BotMessage => {
     if (mode === 'workspace') {
@@ -849,7 +857,12 @@ export function FloatingBot({
             </button>
           </nav>
 
-          {tab === 'voice' && mode === 'workspace' && <VoiceAgentControl language={language} />}
+          {tab === 'voice' && mode === 'workspace' && <div className="tp-voice-agent-shortcut">
+            <strong>Live voice agent</strong>
+            <p>Turn on Hey TaskPilot below the sidebar name, or start a voice session here.</p>
+            <button type="button" className="tp-voice-agent-manual" onClick={() => window.dispatchEvent(new Event('taskpilot:start-voice'))}>Start voice session</button>
+            <button type="button" className="tp-voice-agent-button is-stop" onClick={() => window.dispatchEvent(new Event('taskpilot:stop-voice'))}>End voice session</button>
+          </div>}
           {tab === 'voice' && mode === 'guest' && <div className="tp-voice-guest">
             <strong>Talk to TaskPilot</strong><p>Sign in or create an account to start a live voice conversation.</p>
             <button type="button" onClick={() => { onOpenWorkspace?.('AI agent'); setOpen(false) }}>Sign in to use voice</button>

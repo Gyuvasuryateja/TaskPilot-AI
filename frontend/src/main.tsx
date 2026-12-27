@@ -14,11 +14,12 @@ import { BookAssistant } from './BookAssistant'
 import { WebsiteAssistant } from './WebsiteAssistant'
 import { DubbingAssistant } from './DubbingAssistant'
 import { FloatingBot } from './FloatingBot'
+import { VoiceAgentControl } from './VoiceAgentControl'
 import { CoworkCommandCenter } from './CoworkCommandCenter'
 import { WelcomeSite } from './WelcomeSite'
 import { AmbientGlow, ConfettiLayer, CountUp, TiltFrame, fireConfetti, handleSpotlightMove } from './Effects'
 
-type Page = 'Overview' | 'Tasks' | 'Focus mode' | 'Analytics' | 'AI agent' | 'Book Assistant' | 'Website Assistant' | 'Study media'
+type Page = 'Overview' | 'Tasks' | 'Focus mode' | 'Analytics' | 'AI agent' | 'Voice assistant' | 'Book Assistant' | 'Website Assistant' | 'Study media'
 const languages = [
   ['en-IN', 'English'], ['bn-IN', 'Bengali · বাংলা'], ['gu-IN', 'Gujarati · ગુજરાતી'],
   ['hi-IN', 'Hindi · हिन्दी'], ['kn-IN', 'Kannada · ಕನ್ನಡ'], ['ml-IN', 'Malayalam · മലയാളം'],
@@ -30,6 +31,7 @@ const nav = [
   { name: 'Overview' as Page, icon: LayoutDashboard }, { name: 'Tasks' as Page, icon: ListChecks },
   { name: 'Focus mode' as Page, icon: Timer }, { name: 'Analytics' as Page, icon: BarChart3 },
   { name: 'AI agent' as Page, icon: MessageSquareText },
+  { name: 'Voice assistant' as Page, icon: AudioLines },
   { name: 'Book Assistant' as Page, icon: BookOpen },
   { name: 'Website Assistant' as Page, icon: Globe },
   { name: 'Study media' as Page, icon: Clapperboard },
@@ -510,10 +512,10 @@ function Workspace({ user, initialPage, theme, onToggleTheme }: { user: User; in
     setRunning(!running)
   }
   return <div className="shell">
-    <aside className="sidebar"><Brand /><div className="side-label">WORKSPACE</div>
+    <aside className="sidebar"><Brand /><div className="sidebar-wake-control"><VoiceAgentControl language={lang} /></div><div className="side-label">WORKSPACE</div>
       <nav>{workspaceNav.map(({ name, icon: Icon }) => <button key={name} className={page === name ? 'nav active' : 'nav'} onClick={() => setPage(name)}><Icon size={19} />{name}{name === 'Tasks' && pending.length > 0 && <span className="nav-count">{pending.length}</span>}{page === name && <ChevronRight className="nav-arrow" size={15} />}</button>)}</nav>
       <div className="side-label assistant-label">ASSISTANTS</div>
-      <nav>{assistantNav.map(({ name, icon: Icon }) => <button key={name} className={page === name ? 'nav active' : 'nav'} onClick={() => setPage(name)}><Icon size={19} />{name}{page === name && <ChevronRight className="nav-arrow" size={15} />}</button>)}</nav>
+      <nav>{assistantNav.map(({ name, icon: Icon }) => <button key={name} className={page === name ? 'nav active' : 'nav'} onClick={() => { setPage(name); if (name === 'Voice assistant') window.dispatchEvent(new Event('taskpilot:open-voice')) }}><Icon size={19} />{name}{page === name && <ChevronRight className="nav-arrow" size={15} />}</button>)}</nav>
       <div className="side-bottom"><div className="avatar">{(user.displayName || createdUsername || 'U')[0].toUpperCase()}</div><div className="user-info"><strong>{user.displayName || createdUsername || 'My workspace'}</strong><span>Signed in</span></div><button className="icon-btn" title="Sign out" onClick={() => auth && void signOut(auth)}><LogOut size={17} /></button></div>
     </aside>
     <main className="main"><header className="topbar"><div className="crumb">Workspace <ChevronRight size={15} /> <strong>{page}</strong></div>
@@ -577,6 +579,12 @@ function Workspace({ user, initialPage, theme, onToggleTheme }: { user: User; in
       {page === 'Website Assistant' && <WebsiteAssistant language={lang} speak={speak} speaking={speaking} stopSpeaking={stopSpeaking} />}
       {page === 'Book Assistant' && <BookAssistant language={lang} speak={speak} speaking={speaking} stopSpeaking={stopSpeaking} />}
       {page === 'Study media' && <DubbingAssistant />}
+      {page === 'Voice assistant' && <><div className="heading"><div><div className="eyebrow">LIVE VOICE WORKSPACE</div><h1>Voice assistant</h1><p>Speak naturally with TaskPilot, or turn on the Hey TaskPilot wake phrase.</p></div></div>
+        <section className="panel voice-assistant-page"><div className="eyebrow">VOICE CONTROLS</div><h2>Talk through your next step.</h2>
+          <p>Turn on <strong>Hey TaskPilot</strong> beneath the TaskPilot AI name in the sidebar to wake the assistant hands-free. The wake listener stays quiet until you say the phrase.</p>
+          <button className="primary" onClick={() => window.dispatchEvent(new Event('taskpilot:open-voice'))}><AudioLines size={17} /> Open voice controls <ArrowRight size={16} /></button>
+        </section>
+      </>}
       {page === 'AI agent' && <><div className="heading"><div><div className="eyebrow">SARVAM TOKEN FACTORY · COWORK TEAM</div><h1>AI execution agent</h1><p>Plan outcomes with specialist teammates, review the work, then approve task creation.</p></div></div>
         <CoworkCommandCenter timezone={zone} language={responseLanguage} />
         <details className="panel product-tools">
