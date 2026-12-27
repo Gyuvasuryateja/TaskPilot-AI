@@ -67,10 +67,10 @@ export function PushNotificationSettings() {
     on: 'Push notifications are enabled on this browser.',
     blocked: 'Notifications are blocked. Allow them in your browser site settings first.'
   }
-  return <section className="panel key-settings-panel">
+  return <section id="notification-settings" className="panel key-settings-panel">
     <div className="panel-head"><div><div className="eyebrow">BROWSER NOTIFICATIONS</div><h2><Bell size={20} /> Web push</h2></div></div>
     <p role="status">{descriptions[state]}</p>
-    {(state === 'on' || state === 'off') && <button type="button" className="primary" disabled={busy} onClick={() => void toggle()}>{busy ? 'Updating…' : state === 'on' ? 'Disable notifications' : 'Enable notifications'}</button>}
+    <button type="button" className="primary" disabled={busy || (state !== 'on' && state !== 'off')} onClick={() => void toggle()}>{busy ? 'Updating…' : state === 'on' ? 'Disable notifications' : 'Enable notifications'}</button>
     {error && <div className="error" role="alert">{error}</div>}
   </section>
 }

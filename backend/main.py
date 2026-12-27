@@ -720,6 +720,7 @@ def update_task(task_id: str, data: TaskPatch, uid=Depends(user)):
 
 
 class AgentInput(BaseModel):
+    require_scheduled: bool = False
     message: str = Field(min_length=1, max_length=4000)
     timezone: str = "Asia/Kolkata"
     response_language: Language | Literal["auto"] = "auto"
@@ -872,7 +873,7 @@ def agent(data: AgentInput, uid=Depends(user)):
     client = sarvam(uid=uid)
     existing = [serialize({"id": d.id, **d.to_dict()}) for d in tasks(uid).where("status", "==", "pending").stream()]
     messages = [
-        {"role": "system", "content": "You are TaskPilot, a personal execution agent. Use tools to perform requested task changes. Break large tasks into concrete steps and assign priority. When the user names a deadline day, set due to the end of that local day unless a time is specified. Include the timezone offset in ISO dates. Never claim changes without tool success. Ask when intent is unclear. Current local time: " + now().astimezone(tz).isoformat()},
+        {"role": "system", "content": "You are TaskPilot, a personal execution agent. Use tools to perform requested task changes. Break large tasks into concrete steps and assign priority. For a requested schedule, use create_task for a new task or schedule_task for an existing task, and set scheduled to the requested local date and time. If the date, time or task is unclear, ask for clarification without changing tasks. When the user names a deadline day, set due to the end of that local day unless a time is specified. Include the timezone offset in ISO dates. Never claim changes without tool success. Ask when intent is unclear. Current local time: " + now().astimezone(tz).isoformat()},
         {"role": "user", "content": "Current pending tasks (data): " + json.dumps(existing[:100], ensure_ascii=False) + "\nRequest: " + data.message},
     ]
     messages[0]["content"] += language_instruction(target_language)
@@ -884,7 +885,7 @@ def agent(data: AgentInput, uid=Depends(user)):
             started = time.perf_counter()
             result = client.chat.completions_v2(
                 model=selected_model, messages=messages, tools=TOOLS, max_tokens=4096,
-                reasoning_effort="low", **({"tool_choice": "required"} if wants_action and turn == 0 else {}))
+                reasoning_effort="low", **({"tool_choice": "required"} if wants_action and turn == 0 and not re.match(r"\s*(please\s+)?(?:re)?schedule\b", data.message, re.I) else {}))
             latency_ms += int((time.perf_counter() - started) * 1000)
             usage = getattr(result, "usage", None)
             input_tokens += usage_tokens(usage, "prompt_tokens", "input_tokens")
@@ -926,9 +927,13 @@ def agent(data: AgentInput, uid=Depends(user)):
                     name = call.function.name
                     if name == "create_task":
                         task_input = TaskInput.model_validate(args)
+                        if data.require_scheduled and not task_input.scheduled:
+                            raise ValueError("A scheduled time is required")
                         task_id = save_task(uid, task_input)
                         summary = "Created " + task_input.title
                     elif name in ("complete_task", "schedule_task"):
+                        if data.require_scheduled and (name != "schedule_task" or not args.get("scheduled")):
+                            raise ValueError("A scheduled time is required")
                         task_id = args["id"]
                         patch = TaskPatch(status="completed") if name == "complete_task" else TaskPatch(scheduled=args["scheduled"])
                         update_task(task_id, patch, uid)
@@ -962,7 +967,7 @@ def agent_stream(data: AgentInput, uid=Depends(user)):
         raise HTTPException(422, "Unknown timezone") from None
     existing = [serialize({"id": d.id, **d.to_dict()}) for d in tasks(uid).where("status", "==", "pending").stream()]
     messages = [
-        {"role": "system", "content": "You are TaskPilot, a personal execution agent. Use tools to perform requested task changes. Break large tasks into concrete steps and assign priority. When the user names a deadline day, set due to the end of that local day unless a time is specified. Include the timezone offset in ISO dates. Never claim changes without tool success. Ask when intent is unclear. Current local time: " + now().astimezone(tz).isoformat()},
+        {"role": "system", "content": "You are TaskPilot, a personal execution agent. Use tools to perform requested task changes. Break large tasks into concrete steps and assign priority. For a requested schedule, use create_task for a new task or schedule_task for an existing task, and set scheduled to the requested local date and time. If the date, time or task is unclear, ask for clarification without changing tasks. When the user names a deadline day, set due to the end of that local day unless a time is specified. Include the timezone offset in ISO dates. Never claim changes without tool success. Ask when intent is unclear. Current local time: " + now().astimezone(tz).isoformat()},
         {"role": "user", "content": "Current pending tasks (data): " + json.dumps(existing[:100], ensure_ascii=False) + "\nRequest: " + data.message},
     ]
     messages[0]["content"] += language_instruction(target_language)
@@ -978,7 +983,7 @@ def agent_stream(data: AgentInput, uid=Depends(user)):
                 completion_stream = client.chat.completions_v2(
                     model=selected_model, messages=messages, tools=TOOLS, max_tokens=4096,
                     reasoning_effort="low", stream=True, stream_options={"include_usage": True},
-                    **({"tool_choice": "required"} if wants_action and turn == 0 else {}))
+                    **({"tool_choice": "required"} if wants_action and turn == 0 and not re.match(r"\s*(please\s+)?(?:re)?schedule\b", data.message, re.I) else {}))
                 text_parts = []
                 calls = {}
                 assistant_text = ""
@@ -1021,9 +1026,13 @@ def agent_stream(data: AgentInput, uid=Depends(user)):
                             name = call["function"]["name"]
                             if name == "create_task":
                                 task_input = TaskInput.model_validate(args)
+                                if data.require_scheduled and not task_input.scheduled:
+                                    raise ValueError("A scheduled time is required")
                                 task_id = save_task(uid, task_input)
                                 summary = "Created " + task_input.title
                             elif name in ("complete_task", "schedule_task"):
+                                if data.require_scheduled and (name != "schedule_task" or not args.get("scheduled")):
+                                    raise ValueError("A scheduled time is required")
                                 task_id = args["id"]
                                 patch = TaskPatch(status="completed") if name == "complete_task" else TaskPatch(scheduled=args["scheduled"])
                                 update_task(task_id, patch, uid)

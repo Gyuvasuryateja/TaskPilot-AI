@@ -91,7 +91,7 @@ export async function request<T>(path: string, body?: unknown, method?: string, 
   const attempts = verb.toUpperCase() === 'GET' ? 2 : 1
   for (let attempt = 0; attempt < attempts; attempt++) {
     const controller = new AbortController()
-    const timer = setTimeout(() => controller.abort(), timeoutMs)
+    const timer = setTimeout(() => controller.abort(), verb.toUpperCase() === 'GET' ? Math.min(timeoutMs, 20000) : timeoutMs)
     try {
       const response = await fetch(base + path, {
         method: verb, signal: controller.signal,

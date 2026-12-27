@@ -1,18 +1,31 @@
 import React, { useEffect, useState } from 'react'
-import { KeyRound, ShieldCheck, Trash2 } from 'lucide-react'
+import { KeyRound, ShieldCheck, Trash2, UserRound } from 'lucide-react'
 import { request } from './api'
 import { PushNotificationSettings } from './PushNotificationSettings'
 
 type KeyStatus = { configured: boolean; source: 'personal' | 'platform' | 'none'; masked: string | null; embedding_access: boolean | null }
 
-export function Settings() {
+type AccountDetails = {
+  displayName: string | null
+  email: string | null
+  kind?: 'local' | 'guest'
+  firebaseUser?: { metadata: { creationTime?: string; lastSignInTime?: string }; emailVerified: boolean }
+}
+
+function accountDate(value?: string) {
+  if (!value) return 'Unavailable'
+  const date = new Date(value)
+  return Number.isNaN(date.getTime()) ? 'Unavailable' : date.toLocaleString()
+}
+
+export function Settings({ account, onSignIn }: { account: AccountDetails; onSignIn: () => void }) {
   const [status, setStatus] = useState<KeyStatus | null>(null)
   const [key, setKey] = useState('')
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState('')
   const [error, setError] = useState('')
   const load = async () => setStatus(await request<KeyStatus>('/settings/sarvam-key'))
-  useEffect(() => { void load().catch(e => setError((e as Error).message)) }, [])
+  useEffect(() => { if (account.kind !== 'guest') void load().catch(e => setError((e as Error).message)) }, [account.kind])
   async function save(e: React.FormEvent) {
     e.preventDefault(); setBusy(true); setError(''); setMessage('')
     try {
@@ -26,9 +39,20 @@ export function Settings() {
     catch (e) { setError((e as Error).message) } finally { setBusy(false) }
   }
   return <>
-    <div className="heading"><div><div className="eyebrow">ACCOUNT PREFERENCES</div><h1>Settings</h1><p>Manage the Sarvam key used by your workspace.</p></div></div>
+    <div className="heading"><div><div className="eyebrow">ACCOUNT PREFERENCES</div><h1>Settings</h1><p>Manage your account, browser notifications and workspace preferences.</p></div></div>
+    <section id="account-settings" className="panel key-settings-panel">
+      <div className="panel-head"><div><div className="eyebrow">PROFILE</div><h2><UserRound size={20} /> My account</h2></div></div>
+      {account.kind === 'guest' ? <><p>You are using a guest workspace. Sign in to view your account details.</p><button className="primary" onClick={onSignIn}>Sign in or create account</button></> :
+        <dl className="account-details">
+          <div><dt>Username</dt><dd>{account.displayName || 'Not set'}</dd></div>
+          <div><dt>Account type</dt><dd>{account.kind === 'local' ? 'TaskPilot account' : 'Firebase account'}</dd></div>
+          {account.email && !account.email.endsWith('@taskpilot.local') && <div><dt>Email</dt><dd>{account.email}</dd></div>}
+          {account.firebaseUser?.metadata.creationTime && <div><dt>Created</dt><dd>{accountDate(account.firebaseUser.metadata.creationTime)}</dd></div>}
+          {account.firebaseUser?.metadata.lastSignInTime && <div><dt>Last sign-in</dt><dd>{accountDate(account.firebaseUser.metadata.lastSignInTime)}</dd></div>}
+        </dl>}
+    </section>
     <PushNotificationSettings />
-    <section className="panel key-settings-panel">
+    {account.kind !== 'guest' && <section className="panel key-settings-panel">
       <div className="panel-head"><div><div className="eyebrow">SARVAM API ACCESS</div><h2><KeyRound size={20} /> Bring your own key</h2></div>
         <span className={'pill ' + (status?.source === 'personal' ? 'high' : status?.configured ? 'medium' : 'low')}>{!status ? 'Checking' : status.source === 'personal' ? 'Personal key' : status.source === 'platform' ? 'Workspace key' : 'Not configured'}</span>
       </div>
@@ -44,6 +68,6 @@ export function Settings() {
         <div className="button-row"><button className="primary" disabled={busy || !key.trim()}>{busy ? 'Checking and saving…' : 'Validate and save key'}</button>{status?.source === 'personal' && <button className="secondary" type="button" disabled={busy} onClick={() => void remove()}><Trash2 size={16} /> Remove key</button>}</div>
       </form>
       <div className="key-security-note"><ShieldCheck size={17} /><span>Encrypted with a backend-only secret. Your key is scoped to your signed-in TaskPilot account; guest workspaces cannot read it.</span></div>
-    </section>
+    </section>}
   </>
 }

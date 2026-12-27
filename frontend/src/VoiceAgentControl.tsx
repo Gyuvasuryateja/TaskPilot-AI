@@ -18,7 +18,16 @@ const stateLabel: Record<AgentState, string> = {
   [AgentState.ERROR]: 'Connection error',
 }
 
-export function VoiceAgentControl({ language, userId }: { language: string; userId: string }) {
+const schedulingRequest = /\b(?:schedule|reschedule|remind me|set (?:a |an )?(?:task|reminder)|create (?:a |an )?task|add (?:a |an )?task)\b|షెడ్యూల్|గుర్తు చేయ|గుర్తుచేయ|పని చేర్చ|शेड्यूल|याद दिला|समय तय|कार्य जोड़|நினைவூட்ட|திட்டமிட|সূচি|মনে করিয়ে|સમયપત્રક|ನೆನಪಿಸು|ഓർമ്മിപ്പ|आठवण|ਯਾਦ ਦਿਵਾ|ସୂଚୀ/iu
+
+export function VoiceAgentControl({ language, userId, onScheduleCommand }: {
+  language: string; userId: string; onScheduleCommand: (text: string) => Promise<{ message: string; needsClarification: boolean }>
+}) {
+  const scheduleAction = useRef(onScheduleCommand)
+  scheduleAction.current = onScheduleCommand
+  const recentCommands = useRef(new Map<string, number>())
+  const commandPending = useRef(false)
+  const clarification = useRef('')
   const agentRef = useRef<ConversationAgent | null>(null)
   const [state, setState] = useState<AgentState>(AgentState.IDLE)
   const [error, setError] = useState('')
@@ -55,6 +64,8 @@ export function VoiceAgentControl({ language, userId }: { language: string; user
 
   async function start() {
     if (busy || agentRef.current) return
+    clarification.current = ''
+    recentCommands.current.clear()
     sessionReadyRef.current = false
     clearIdleTimer()
     setBusy(true)
@@ -105,6 +116,39 @@ export function VoiceAgentControl({ language, userId }: { language: string; user
           setLines(current => [...current.slice(-7), { role, content: message.content }])
           resetIdleTimer()
           window.dispatchEvent(new CustomEvent('taskpilot:voice-transcript', { detail: { role, content: message.content } }))
+          const text = message.content.trim()
+          if (role !== 'user' || !text || (!clarification.current && !schedulingRequest.test(text))) return
+          const key = text.toLocaleLowerCase().replace(/\s+/g, ' ')
+          const timestamp = Date.now()
+          for (const [previous, time] of recentCommands.current) {
+            if (timestamp - time > 30000) recentCommands.current.delete(previous)
+          }
+          if (recentCommands.current.has(key)) return
+          if (commandPending.current) {
+            window.dispatchEvent(new CustomEvent('taskpilot:voice-transcript', { detail: {
+              role: 'assistant', content: 'A scheduling request is still processing. Please repeat this request after it finishes.'
+            } }))
+            return
+          }
+          recentCommands.current.set(key, timestamp)
+          commandPending.current = true
+          const announce = (content: string) => window.dispatchEvent(new CustomEvent('taskpilot:voice-transcript', {
+            detail: { role: 'assistant', content }
+          }))
+          const previousRequest = clarification.current
+          const requestText = previousRequest ? 'Original scheduling request: ' + previousRequest + '\nClarification: ' + text : text
+          clarification.current = ''
+          announce('Checking your scheduling request in TaskPilot…')
+          void (async () => {
+            try {
+              const result = await scheduleAction.current(requestText)
+              if (result.needsClarification) clarification.current = requestText
+              announce(result.message)
+            } catch (cause) {
+              announce('TaskPilot could not confirm the schedule. Check Tasks before trying again. ' +
+                (cause instanceof Error ? cause.message : ''))
+            } finally { commandPending.current = false }
+          })()
         },
       })
       agentRef.current = sdk

@@ -16,7 +16,6 @@ import { DubbingAssistant } from './DubbingAssistant'
 import { FloatingBot } from './FloatingBot'
 import { VoiceAgentControl } from './VoiceAgentControl'
 import { CoworkCommandCenter } from './CoworkCommandCenter'
-import { AutomationCenter } from './AutomationCenter'
 import { DigitalTwin } from './DigitalTwin'
 import { Settings } from './Settings'
 import { ResearchReports } from './ResearchReports'
@@ -25,7 +24,7 @@ import './mobile.css'
 import { WelcomeSite } from './WelcomeSite'
 import { AmbientGlow, ConfettiLayer, CountUp, TiltFrame, fireConfetti, handleSpotlightMove } from './Effects'
 
-type Page = 'Automation center' | 'Research reports' | 'Overview' | 'Tasks' | 'Analytics' | 'Settings' | 'Digital Twin' | 'AI agent' | 'Voice assistant' | 'Book Assistant' | 'Website Assistant' | 'Study media'
+type Page = 'Research reports' | 'Overview' | 'Tasks' | 'Analytics' | 'Settings' | 'Digital Twin' | 'AI agent' | 'Voice assistant' | 'Book Assistant' | 'Website Assistant' | 'Study media'
 const languages = [
   ['en-IN', 'English'], ['bn-IN', 'Bengali · বাংলা'], ['gu-IN', 'Gujarati · ગુજરાતી'],
   ['hi-IN', 'Hindi · हिन्दी'], ['kn-IN', 'Kannada · ಕನ್ನಡ'], ['ml-IN', 'Malayalam · മലയാളം'],
@@ -40,7 +39,6 @@ const nav = [
   { name: 'Settings' as Page, icon: SettingsIcon },
   { name: 'Research reports' as Page, icon: FileSearch },
   { name: 'AI agent' as Page, icon: MessageSquareText },
-  { name: 'Automation center' as Page, icon: ClipboardCheck },
   { name: 'Voice assistant' as Page, icon: AudioLines },
   { name: 'Book Assistant' as Page, icon: BookOpen },
   { name: 'Website Assistant' as Page, icon: Globe },
@@ -330,9 +328,27 @@ function Workspace({ user, mode, guestId, initialPage, theme, onToggleTheme, onO
   }, [conversation, busy, page])
   const [speaking, setSpeaking] = useState(false); const audioRef = useRef<HTMLAudioElement | null>(null); const speechRun = useRef(0)
   const [voiceStyle, setVoiceStyle] = useState<'calm' | 'standard' | 'expressive'>('standard')
+  const settingsTarget = useRef<'account' | 'notifications' | null>(null)
+  const refreshing = useRef(false)
+  const openSettings = (target: 'account' | 'notifications') => {
+    settingsTarget.current = target
+    setPage('Settings')
+    setMobileMenuOpen(false)
+    if (page === 'Settings') {
+      document.getElementById(target === 'account' ? 'account-settings' : 'notification-settings')?.scrollIntoView({ block: 'start' })
+      settingsTarget.current = null
+    }
+  }
+  useEffect(() => {
+    if (page !== 'Settings' || !settingsTarget.current) return
+    document.getElementById(settingsTarget.current === 'account' ? 'account-settings' : 'notification-settings')?.scrollIntoView({ block: 'start' })
+    settingsTarget.current = null
+  }, [page])
   const notified = useRef(new Set<string>())
   const reminderIds = useRef(new Set<string>())
   const refresh = useCallback(async () => {
+    if (refreshing.current) return
+    refreshing.current = true
     try {
       const [taskResult, logResult, reminderResult] = await Promise.allSettled([
         request<Task[]>('/tasks'), request<FocusLog[]>('/activity'),
@@ -358,12 +374,13 @@ function Workspace({ user, mode, guestId, initialPage, theme, onToggleTheme, onO
         }
       }
     } catch (e) { setError((e as Error).message); setLoaded(true) }
+    finally { refreshing.current = false }
   }, [])
   useEffect(() => {
     void (async () => {
       try {
         if (mode === 'guest') await hydrateGuest(zone)
-        await request('/sync', { timezone: zone })
+        void request('/sync', { timezone: zone }, 'POST', 20000).catch(e => setError((e as Error).message))
       } catch (e) { setError((e as Error).message) }
       finally { await refresh() }
     })()
@@ -610,7 +627,16 @@ function Workspace({ user, mode, guestId, initialPage, theme, onToggleTheme, onO
   return <div className={mobileMenuOpen ? 'shell mobile-menu-open' : 'shell'}>
     {mobileMenuOpen && <button className="mobile-menu-backdrop" aria-label="Close navigation" onClick={() => setMobileMenuOpen(false)} />}
     <aside id="workspace-sidebar" className="sidebar"><Brand />
-      <button className="mobile-menu-close icon-btn" aria-label="Close navigation" onClick={() => setMobileMenuOpen(false)}><X size={20} /></button><div className="voice-agent-host" aria-hidden="true"><VoiceAgentControl language={lang} userId={user.uid} /></div><div className="side-label">WORKSPACE</div>
+      <button className="mobile-menu-close icon-btn" aria-label="Close navigation" onClick={() => setMobileMenuOpen(false)}><X size={20} /></button><div className="voice-agent-host" aria-hidden="true"><VoiceAgentControl language={lang} userId={user.uid} onScheduleCommand={async text => {
+        const result = await request<AgentReply>('/agent', { message: text, timezone: zone, response_language: lang, require_scheduled: true })
+        const saved = result.actions.filter(action => action.tool === 'create_task' || action.tool === 'schedule_task')
+        if (saved.length) {
+          try { setTasks(await request<Task[]>('/tasks')) } catch { /* A saved task can be refreshed from Tasks. */ }
+          setNotice('Schedule saved. View it in Tasks.')
+          return { message: 'TaskPilot saved the schedule. Open Tasks to see it. ' + result.reply, needsClarification: false }
+        }
+        return { message: 'No schedule was saved. ' + result.reply, needsClarification: /[?？]/.test(result.reply) }
+      }} /></div><div className="side-label">WORKSPACE</div>
       <nav>{workspaceNav.map(({ name, icon: Icon }) => <button key={name} className={page === name ? 'nav active' : 'nav'} onClick={() => { setPage(name); setMobileMenuOpen(false) }}><Icon size={19} />{name}{name === 'Tasks' && pending.length > 0 && <span className="nav-count">{pending.length}</span>}{page === name && <ChevronRight className="nav-arrow" size={15} />}</button>)}</nav>
       <div className="side-label assistant-label">ASSISTANTS WITH VOICE</div>
       <nav>{assistantNav.map(({ name, icon: Icon }) => <button key={name} className={page === name ? 'nav active' : 'nav'} onClick={() => { setPage(name); setMobileMenuOpen(false); if (name === 'Voice assistant') window.dispatchEvent(new Event('taskpilot:open-voice')) }}><Icon size={19} />{name}{page === name && <ChevronRight className="nav-arrow" size={15} />}</button>)}</nav>
@@ -620,7 +646,7 @@ function Workspace({ user, mode, guestId, initialPage, theme, onToggleTheme, onO
         <button className="text-btn guest-reset" onClick={() => setResetPrompt(true)}><RotateCcw size={14} /> Reset data</button>
         <button className="text-btn guest-home" onClick={onHome}><Home size={14} /> Home</button>
       </div> : <div className="side-bottom">
-        <div className="avatar">{(user.displayName || createdUsername || 'U')[0].toUpperCase()}</div><div className="user-info"><strong>{user.displayName || createdUsername || 'My workspace'}</strong><span>{user.email || 'Account workspace'}</span></div>
+        <button className="account-sidebar-button" onClick={() => openSettings('account')} aria-label="Open My account"><span className="avatar">{(user.displayName || createdUsername || 'U')[0].toUpperCase()}</span><span className="user-info"><strong>{user.displayName || createdUsername || 'My account'}</strong><span>My account</span></span></button>
         <button className="icon-btn" title="Home" aria-label="Home" onClick={onHome}><Home size={17} /></button>
         <button className="icon-btn" title="Sign out" aria-label="Sign out" onClick={onSignOut}><LogOut size={17} /></button>
       </div>}
@@ -630,12 +656,17 @@ function Workspace({ user, mode, guestId, initialPage, theme, onToggleTheme, onO
       <div className="crumb">Workspace <ChevronRight size={15} /> <strong>{page}</strong></div>
       <div className="top-actions"><label className="language-label" htmlFor="workspace-language">Language</label><select id="workspace-language" value={lang} onChange={e => setLang(e.target.value)} aria-label="Voice language">{languageOptions()}</select>
       <button className="icon-btn theme-toggle" title={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'} aria-label={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'} onClick={onToggleTheme}>{theme === 'dark' ? <Sun size={18} /> : <Moon size={18} />}</button>
-      <button className="icon-btn" title="Due today" onClick={() => setNotice(todayTasks.length + ' tasks scheduled or due today')}><Bell size={19} /></button></div>
+      <button className="icon-btn" title="Notification settings" aria-label="Notification settings" onClick={() => openSettings('notifications')}><Bell size={19} /></button></div>
       <button className="icon-btn mobile-signout" title={mode === 'guest' ? 'Home' : 'Sign out'} aria-label={mode === 'guest' ? 'Home' : 'Sign out'} onClick={mode === 'guest' ? onHome : onSignOut}>{mode === 'guest' ? <Home size={17} /> : <LogOut size={17} />}</button>
     </header>
     <div className="content">
-      {error && <div className="error banner">{error}<button onClick={() => setError('')}><X size={16} /></button></div>}
-      {notice && <div className="toast">{notice} <button title="Read reminder aloud" onClick={() => void speak(notice)}><Volume2 size={15} /></button></div>}
+      {error && <div className="error banner" role="alert">{error}
+        {/^(Cannot reach TaskPilot’s backend|Workspace storage |Workspace refresh failed|The backend took too long)/.test(error) &&
+          <button className="text-btn" onClick={() => { setError(''); void refresh() }}>Retry</button>}
+        <button aria-label="Dismiss error" onClick={() => setError('')}><X size={16} /></button></div>}
+      {notice && <div className="toast" role="status">{notice}
+        {notice === 'Schedule saved. View it in Tasks.' && <button onClick={() => { setPage('Tasks'); setNotice('') }}>View tasks</button>}
+        <button title="Read reminder aloud" onClick={() => void speak(notice)}><Volume2 size={15} /></button></div>}
       {createdUsername && <div className="notice username-created"><span>Your username is <strong>{createdUsername}</strong>. Use it to sign in next time.</span>
         <button className="text-btn" onClick={() => void navigator.clipboard?.writeText(createdUsername)}>Copy username</button>
         <button className="icon-btn" aria-label="Dismiss username reminder" onClick={() => setCreatedUsername('')}><X size={16} /></button>
@@ -741,10 +772,8 @@ function Workspace({ user, mode, guestId, initialPage, theme, onToggleTheme, onO
             <button className="primary" disabled={busy || !agentText.trim()}><Send size={17} /> Send</button></form>
           {recording && <p className="muted">Recording… tap the microphone to stop (up to 30 seconds).</p>}
         </section></>}
-      {page === 'Automation center' && <><div className="heading"><div><div className="eyebrow">EXECUTION WORKSPACE</div><h1>Automation center</h1><p>Review and run document, email and desktop workflows.</p></div></div>
-        <AutomationCenter guest={mode === 'guest'} onSignIn={onOpenAuth} /></>}
       {page === 'Digital Twin' && <DigitalTwin timezone={zone} />}
-      {page === 'Settings' && <Settings />}
+      {page === 'Settings' && <Settings account={user} onSignIn={onOpenAuth} />}
       {page === 'Research reports' && <ResearchReports timezone={zone} language={lang} guest={mode === 'guest'} onSignIn={onOpenAuth} />}
       {page === 'Analytics' && <Analytics tasks={tasks} logs={logs} streak={streak} />}
       </div>
