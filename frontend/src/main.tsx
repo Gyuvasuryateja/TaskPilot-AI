@@ -514,7 +514,7 @@ function Workspace({ user, initialPage, theme, onToggleTheme }: { user: User; in
   return <div className="shell">
     <aside className="sidebar"><Brand /><div className="sidebar-wake-control"><VoiceAgentControl language={lang} /></div><div className="side-label">WORKSPACE</div>
       <nav>{workspaceNav.map(({ name, icon: Icon }) => <button key={name} className={page === name ? 'nav active' : 'nav'} onClick={() => setPage(name)}><Icon size={19} />{name}{name === 'Tasks' && pending.length > 0 && <span className="nav-count">{pending.length}</span>}{page === name && <ChevronRight className="nav-arrow" size={15} />}</button>)}</nav>
-      <div className="side-label assistant-label">ASSISTANTS</div>
+      <div className="side-label assistant-label">ASSISTANTS WITH VOICE</div>
       <nav>{assistantNav.map(({ name, icon: Icon }) => <button key={name} className={page === name ? 'nav active' : 'nav'} onClick={() => { setPage(name); if (name === 'Voice assistant') window.dispatchEvent(new Event('taskpilot:open-voice')) }}><Icon size={19} />{name}{page === name && <ChevronRight className="nav-arrow" size={15} />}</button>)}</nav>
       <div className="side-bottom"><div className="avatar">{(user.displayName || createdUsername || 'U')[0].toUpperCase()}</div><div className="user-info"><strong>{user.displayName || createdUsername || 'My workspace'}</strong><span>Signed in</span></div><button className="icon-btn" title="Sign out" onClick={() => auth && void signOut(auth)}><LogOut size={17} /></button></div>
     </aside>
