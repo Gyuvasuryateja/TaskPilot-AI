@@ -29,6 +29,7 @@ type BotMessage = {
   liveVoice?: boolean
   action?: { label: string; onClick: () => void }
 }
+type LiveVoiceLine = { id: string; role: 'bot' | 'user'; text: string }
 
 type QuickAction = {
   label: string
@@ -282,7 +283,10 @@ export function FloatingBot({
     const onVoiceStarted = () => {
       voiceCaptureLockedRef.current = true
       setVoiceCaptureLocked(true)
-      setTab('chat')
+      setVoiceSessionActive(true)
+      setVoiceIdleNotice('')
+      setLiveVoiceLines([])
+      setTab('voice')
       setOpen(true)
     }
     const onVoiceState = (event: Event) => {
@@ -290,6 +294,7 @@ export function FloatingBot({
       const locked = Boolean(detail?.wakeEnabled || detail?.active || detail?.busy)
       voiceCaptureLockedRef.current = locked
       setVoiceCaptureLocked(locked)
+      setVoiceSessionActive(Boolean(detail?.active))
       if (locked && recorderRef.current?.state === 'recording') {
         recorderRef.current.stop()
         setRecording(false)
@@ -299,24 +304,30 @@ export function FloatingBot({
       const detail = (event as CustomEvent<{ role: string; content: string }>).detail
       const text = detail?.content?.trim()
       if (!text) return
-      setTab('chat')
+      setTab('voice')
       setOpen(true)
-      setMessages(current => [...current.slice(-49), {
+      setLiveVoiceLines(current => [...current.slice(-29), {
         id: `voice-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-        role: detail.role === 'assistant' || detail.role === 'agent' ? 'bot' : 'user',
-        text,
-        liveVoice: true,
+        role: detail.role === 'assistant' || detail.role === 'agent' ? 'bot' : 'user', text,
       }])
+    }
+    const onVoiceIdleTimeout = () => {
+      setVoiceSessionActive(false)
+      setVoiceIdleNotice('Voice session ended after 15 seconds without activity. Start again when you are ready.')
+      setTab('voice')
+      setOpen(true)
     }
     window.addEventListener('taskpilot:open-voice', openVoice)
     window.addEventListener('taskpilot:voice-started', onVoiceStarted)
     window.addEventListener('taskpilot:voice-state', onVoiceState)
     window.addEventListener('taskpilot:voice-transcript', onVoiceTranscript)
+    window.addEventListener('taskpilot:voice-idle-timeout', onVoiceIdleTimeout)
     return () => {
       window.removeEventListener('taskpilot:open-voice', openVoice)
       window.removeEventListener('taskpilot:voice-started', onVoiceStarted)
       window.removeEventListener('taskpilot:voice-state', onVoiceState)
       window.removeEventListener('taskpilot:voice-transcript', onVoiceTranscript)
+      window.removeEventListener('taskpilot:voice-idle-timeout', onVoiceIdleTimeout)
     }
   }, [])
 
@@ -342,6 +353,9 @@ export function FloatingBot({
   }
 
   const [messages, setMessages] = useState<BotMessage[]>(() => [greetingFor('playful')])
+  const [liveVoiceLines, setLiveVoiceLines] = useState<LiveVoiceLine[]>([])
+  const [voiceIdleNotice, setVoiceIdleNotice] = useState('')
+  const [voiceSessionActive, setVoiceSessionActive] = useState(false)
   const [voiceCaptureLocked, setVoiceCaptureLocked] = useState(false)
   const voiceCaptureLockedRef = useRef(false)
 
@@ -900,9 +914,16 @@ export function FloatingBot({
 
           {tab === 'voice' && mode === 'workspace' && <div className="tp-voice-agent-shortcut">
             <strong>Live voice agent</strong>
-            <p>Turn on Hey TaskPilot below the sidebar name, or start a voice session here.</p>
-            <button type="button" className="tp-voice-agent-manual" onClick={() => window.dispatchEvent(new Event('taskpilot:start-voice'))}>Start voice session</button>
-            <button type="button" className="tp-voice-agent-button is-stop" onClick={() => window.dispatchEvent(new Event('taskpilot:stop-voice'))}>End voice session</button>
+            <p>{voiceSessionActive ? 'The voice conversation is active. Your words and TaskPilot replies stay here.' : voiceCaptureLocked ? 'Hey TaskPilot is listening. Say the wake phrase to start; the conversation will stay here.' : 'Turn on Hey TaskPilot below the sidebar name, or start a voice session here.'}</p>
+            {voiceIdleNotice && <div className="tp-voice-agent-status" role="status">{voiceIdleNotice}</div>}
+            {liveVoiceLines.length > 0 && <div className="tp-bot-live-transcript" aria-label="Live voice conversation" aria-live="polite">
+              {liveVoiceLines.map(line => <div key={line.id} className={`tp-bot-msg ${line.role}`}>
+                <small>{line.role === 'bot' ? 'TaskPilot' : 'You'}</small><p>{line.text}</p>
+              </div>)}
+            </div>}
+            {voiceSessionActive
+              ? <button type="button" className="tp-voice-agent-button is-stop" onClick={() => window.dispatchEvent(new Event('taskpilot:stop-voice'))}>End voice session</button>
+              : <button type="button" className="tp-voice-agent-manual" onClick={() => window.dispatchEvent(new Event('taskpilot:start-voice'))}>Start voice session</button>}
           </div>}
           {tab === 'voice' && mode === 'guest' && <div className="tp-voice-guest">
             <strong>Talk to TaskPilot</strong><p>Sign in or create an account to start a live voice conversation.</p>

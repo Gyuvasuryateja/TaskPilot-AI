@@ -44,8 +44,27 @@ export function VoiceAgentControl({ language }: { language: string }) {
   const [wakeError, setWakeError] = useState('')
   const wakeRef = useRef<WakeRecognition | null>(null)
   const wakeArmed = useRef(false)
+  const idleTimerRef = useRef<number | null>(null)
+  const sessionReadyRef = useRef(false)
   const startAction = useRef<() => void>(() => undefined)
   const stopAction = useRef<() => void>(() => undefined)
+
+  function clearIdleTimer() {
+    if (idleTimerRef.current !== null) window.clearTimeout(idleTimerRef.current)
+    idleTimerRef.current = null
+  }
+
+  function resetIdleTimer() {
+    if (!sessionReadyRef.current) return
+    clearIdleTimer()
+    idleTimerRef.current = window.setTimeout(() => {
+      idleTimerRef.current = null
+      sessionReadyRef.current = false
+      setWakeError('Voice session ended after 15 seconds without activity.')
+      window.dispatchEvent(new CustomEvent('taskpilot:voice-idle-timeout'))
+      void stop()
+    }, 15000)
+  }
 
   function stopWakeWord() {
     wakeArmed.current = false
@@ -57,6 +76,8 @@ export function VoiceAgentControl({ language }: { language: string }) {
 
   useEffect(() => () => {
     wakeArmed.current = false
+    sessionReadyRef.current = false
+    clearIdleTimer()
     const recognizer = wakeRef.current
     wakeRef.current = null
     if (recognizer) { recognizer.onend = null; recognizer.stop() }
@@ -78,6 +99,8 @@ export function VoiceAgentControl({ language }: { language: string }) {
 
   async function start() {
     if (busy || agentRef.current) return
+    sessionReadyRef.current = false
+    clearIdleTimer()
     stopWakeWord()
     setBusy(true)
     setError('')
@@ -103,9 +126,13 @@ export function VoiceAgentControl({ language }: { language: string }) {
           initial_language_name: languageName(language) as InteractionConfig['initial_language_name'],
         },
         audioInterface: new BrowserAudioInterface(),
-        stateCallback: next => setState(next),
+        stateCallback: next => {
+          setState(next)
+          resetIdleTimer()
+        },
         transcriptCallback: async (message: ServerTranscriptMsg) => {
           setLines(current => [...current.slice(-7), { role: message.role, content: message.content }])
+          resetIdleTimer()
           window.dispatchEvent(new CustomEvent('taskpilot:voice-transcript', { detail: { role: message.role, content: message.content } }))
         },
       })
@@ -113,8 +140,12 @@ export function VoiceAgentControl({ language }: { language: string }) {
       await sdk.start()
       const connected = await sdk.waitForConnect(15)
       if (!connected) throw new Error('The voice agent did not connect. Please try again.')
+      sessionReadyRef.current = true
+      resetIdleTimer()
       window.dispatchEvent(new CustomEvent('taskpilot:voice-started'))
     } catch (cause) {
+      sessionReadyRef.current = false
+      clearIdleTimer()
       const message = cause instanceof Error ? cause.message : 'Could not start the voice agent.'
       setError(message.replace(/X-API-Key[^\s]*/gi, ''))
       const failed = agentRef.current
@@ -129,6 +160,8 @@ export function VoiceAgentControl({ language }: { language: string }) {
   async function stop() {
     const current = agentRef.current
     if (!current) return
+    sessionReadyRef.current = false
+    clearIdleTimer()
     agentRef.current = null
     setBusy(true)
     try { await current.stop() }
