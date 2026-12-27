@@ -607,7 +607,7 @@ function Workspace({ user, mode, guestId, initialPage, theme, onToggleTheme, onO
     setRunning(!running)
   }
   return <div className="shell">
-    <aside className="sidebar"><Brand /><div className="sidebar-wake-control"><VoiceAgentControl language={lang} userId={user.uid} /></div><div className="side-label">WORKSPACE</div>
+    <aside className="sidebar"><Brand /><div className="voice-agent-host" aria-hidden="true"><VoiceAgentControl language={lang} userId={user.uid} /></div><div className="side-label">WORKSPACE</div>
       <nav>{workspaceNav.map(({ name, icon: Icon }) => <button key={name} className={page === name ? 'nav active' : 'nav'} onClick={() => setPage(name)}><Icon size={19} />{name}{name === 'Tasks' && pending.length > 0 && <span className="nav-count">{pending.length}</span>}{page === name && <ChevronRight className="nav-arrow" size={15} />}</button>)}</nav>
       <div className="side-label assistant-label">ASSISTANTS WITH VOICE</div>
       <nav>{assistantNav.map(({ name, icon: Icon }) => <button key={name} className={page === name ? 'nav active' : 'nav'} onClick={() => { setPage(name); if (name === 'Voice assistant') window.dispatchEvent(new Event('taskpilot:open-voice')) }}><Icon size={19} />{name}{page === name && <ChevronRight className="nav-arrow" size={15} />}</button>)}</nav>
@@ -683,9 +683,9 @@ function Workspace({ user, mode, guestId, initialPage, theme, onToggleTheme, onO
       {page === 'Website Assistant' && <WebsiteAssistant language={lang} speak={speak} speaking={speaking} stopSpeaking={stopSpeaking} />}
       {page === 'Book Assistant' && <BookAssistant language={lang} speak={speak} speaking={speaking} stopSpeaking={stopSpeaking} />}
       {page === 'Study media' && <DubbingAssistant />}
-      {page === 'Voice assistant' && <><div className="heading"><div><div className="eyebrow">LIVE VOICE WORKSPACE</div><h1>Voice assistant</h1><p>Speak naturally with TaskPilot, or turn on the Hey TaskPilot wake phrase.</p></div></div>
+      {page === 'Voice assistant' && <><div className="heading"><div><div className="eyebrow">LIVE VOICE WORKSPACE</div><h1>Voice assistant</h1><p>Speak naturally with TaskPilot in a live voice session.</p></div></div>
         <section className="panel voice-assistant-page"><div className="eyebrow">VOICE CONTROLS</div><h2>Talk through your next step.</h2>
-          <p>Turn on <strong>Hey TaskPilot</strong> beneath the TaskPilot AI name in the sidebar to wake the assistant hands-free. The wake listener stays quiet until you say the phrase.</p>
+          <p>Open the TaskPilot Bot, choose Voice, and start a session when you are ready. The microphone is active only during that session.</p>
           <button className="primary" onClick={() => window.dispatchEvent(new Event('taskpilot:open-voice'))}><AudioLines size={17} /> Open voice controls <ArrowRight size={16} /></button>
         </section>
       </>}

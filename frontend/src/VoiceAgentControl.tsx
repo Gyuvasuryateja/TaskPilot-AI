@@ -2,23 +2,6 @@ import { useEffect, useRef, useState } from 'react'
 import { AgentState, BrowserAudioInterface, ConversationAgent, InteractionType, type InteractionConfig, type ServerTranscriptMsg } from '@sarvam/voice-agents-sdk/browser'
 import { getActorHeaders, voiceAgentProxyBase } from './api'
 
-type WakeResult = { transcript: string }
-type WakeRecognitionEvent = { resultIndex: number; results: ArrayLike<{ length: number; isFinal: boolean; [index: number]: WakeResult }> }
-type WakeRecognition = {
-  continuous: boolean
-  interimResults: boolean
-  lang: string
-  onresult: ((event: WakeRecognitionEvent) => void) | null
-  onerror: ((event: { error: string }) => void) | null
-  onend: (() => void) | null
-  start: () => void
-  stop: () => void
-}
-type WakeRecognitionWindow = Window & {
-  SpeechRecognition?: new () => WakeRecognition
-  webkitSpeechRecognition?: new () => WakeRecognition
-}
-
 const voiceApp = {
   orgId: '01a2a7e5-dd83-7367-8c42-d9c358224923',
   workspaceId: '01a2a7e5-dd88-7257-91ea-1bc1fc391f07',
@@ -102,10 +85,6 @@ export function VoiceAgentControl({ language, userId }: { language: string; user
   const [error, setError] = useState('')
   const [lines, setLines] = useState<Array<{ role: string; content: string }>>([])
   const [busy, setBusy] = useState(false)
-  const [wakeEnabled, setWakeEnabled] = useState(false)
-  const [wakeError, setWakeError] = useState('')
-  const wakeRef = useRef<WakeRecognition | null>(null)
-  const wakeArmed = useRef(false)
   const idleTimerRef = useRef<number | null>(null)
   const sessionReadyRef = useRef(false)
   const startAction = useRef<() => void>(() => undefined)
@@ -122,51 +101,25 @@ export function VoiceAgentControl({ language, userId }: { language: string; user
     idleTimerRef.current = window.setTimeout(() => {
       idleTimerRef.current = null
       sessionReadyRef.current = false
-      setWakeError('Voice session ended after 15 seconds without activity.')
       window.dispatchEvent(new CustomEvent('taskpilot:voice-idle-timeout'))
       void stop()
     }, 15000)
   }
 
-  function stopWakeWord() {
-    wakeArmed.current = false
-    const recognizer = wakeRef.current
-    wakeRef.current = null
-    if (recognizer) { recognizer.onend = null; recognizer.stop() }
-    setWakeEnabled(false)
-  }
-
   useEffect(() => () => {
-    wakeArmed.current = false
     sessionReadyRef.current = false
     clearIdleTimer()
-    const recognizer = wakeRef.current
-    wakeRef.current = null
-    if (recognizer) { recognizer.onend = null; recognizer.stop() }
     const agent = agentRef.current
     agentRef.current = null
     if (agent) void agent.stop().catch(() => undefined)
-  }, [])
-
-  useEffect(() => {
-    const onVisibility = () => {
-      const recognizer = wakeRef.current
-      if (document.visibilityState === 'visible' && wakeArmed.current && recognizer) {
-        try { recognizer.start() } catch { /* Recognition may already be restarting. */ }
-      }
-    }
-    document.addEventListener('visibilitychange', onVisibility)
-    return () => document.removeEventListener('visibilitychange', onVisibility)
   }, [])
 
   async function start() {
     if (busy || agentRef.current) return
     sessionReadyRef.current = false
     clearIdleTimer()
-    stopWakeWord()
     setBusy(true)
     setError('')
-    setWakeError('')
     setLines([])
     try {
       const actorHeaders = await getActorHeaders()
@@ -274,113 +227,27 @@ export function VoiceAgentControl({ language, userId }: { language: string; user
     }
   }, [])
 
-  async function enableWakeWord() {
-    if (busy || agentRef.current || wakeArmed.current) return
-    const browserWindow = window as WakeRecognitionWindow
-    const Recognition = browserWindow.SpeechRecognition || browserWindow.webkitSpeechRecognition
-    if (!Recognition) {
-      setWakeError('Wake-word listening is not supported by this browser. Use Start voice session instead.')
-      return
-    }
-    setBusy(true)
-    setWakeError('')
-    try {
-      const permissionStream = await navigator.mediaDevices.getUserMedia({ audio: true })
-      permissionStream.getTracks().forEach(track => track.stop())
-      const recognizer = new Recognition()
-      recognizer.continuous = true
-      recognizer.interimResults = true
-      recognizer.lang = 'en-IN'
-      recognizer.onresult = event => {
-        const transcript = Array.from({ length: event.results.length - event.resultIndex }, (_, index) => {
-          const result = event.results[event.resultIndex + index]
-          return result?.[0]?.transcript || ''
-        }).join(' ').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()
-        if (!/\bhey\s+task\s*pilot\b/.test(transcript)) return
-        wakeArmed.current = false
-        recognizer.onend = () => {
-          wakeRef.current = null
-          setWakeEnabled(false)
-          setWakeError('Hey TaskPilot heard. Starting voice conversation…')
-          void start()
-        }
-        try { recognizer.stop() } catch { /* It may already have stopped. */ }
-      }
-      recognizer.onerror = event => {
-        if (event.error === 'not-allowed' || event.error === 'service-not-allowed') {
-          wakeArmed.current = false
-          setWakeEnabled(false)
-          setWakeError('Microphone or speech recognition permission was denied. Allow it in browser settings, then try again.')
-        } else if (event.error === 'network') {
-          wakeArmed.current = false
-          setWakeEnabled(false)
-          setWakeError('Wake-word recognition needs a network connection. Try again or start the voice session manually.')
-        }
-      }
-      recognizer.onend = () => {
-        if (!wakeArmed.current || document.visibilityState !== 'visible') return
-        window.setTimeout(() => {
-          if (!wakeArmed.current || document.visibilityState !== 'visible') return
-          try { recognizer.start() } catch { /* A recognizer can still be transitioning. */ }
-        }, 350)
-      }
-      wakeRef.current = recognizer
-      wakeArmed.current = true
-      recognizer.start()
-      setWakeEnabled(true)
-    } catch (cause) {
-      wakeArmed.current = false
-      const failedRecognizer = wakeRef.current
-      wakeRef.current = null
-      if (failedRecognizer) { failedRecognizer.onend = null; try { failedRecognizer.stop() } catch { /* Ignore an inactive recognizer. */ } }
-      setWakeEnabled(false)
-      const denied = cause instanceof DOMException && cause.name === 'NotAllowedError'
-      setWakeError(denied
-        ? 'Microphone permission was denied. Allow it in browser settings, then try again.'
-        : 'Could not enable wake-word listening. Check microphone access and try again.')
-    } finally {
-      setBusy(false)
-    }
-  }
-
   const active = agentRef.current !== null
-  function toggleWakeControl() {
-    if (busy) return
-    setWakeError('')
-    if (active) { void stop(); return }
-    if (wakeEnabled) { stopWakeWord(); return }
-    void enableWakeWord()
-  }
   useEffect(() => {
-    window.dispatchEvent(new CustomEvent('taskpilot:voice-state', { detail: { wakeEnabled, active, busy } }))
-  }, [wakeEnabled, active, busy])
-  const status = wakeEnabled && !active ? 'Quietly listening for “Hey TaskPilot”' : stateLabel[state]
+    window.dispatchEvent(new CustomEvent('taskpilot:voice-state', { detail: { active, busy } }))
+  }, [active, busy])
+  const status = stateLabel[state]
   return <section className="tp-voice-agent" aria-label="Sarvam live voice agent">
     <div className="tp-voice-agent-heading">
-      <span className={`tp-voice-agent-indicator ${active || wakeEnabled ? 'is-active' : ''}`} />
+      <span className={`tp-voice-agent-indicator ${active ? 'is-active' : ''}`} />
       <div><h3>Live voice agent</h3><p>{status}</p></div>
     </div>
-    <p className="tp-voice-agent-copy">Enable wake listening, then say “Hey TaskPilot” to start. The voice agent stays quiet until you wake it.</p>
+    <p className="tp-voice-agent-copy">Start a live conversation when you are ready. Your microphone stays off until the session starts.</p>
     {lines.length > 0 && <div className="tp-voice-agent-transcript" aria-live="polite">
       {lines.map((line, index) => <p key={`${index}-${line.role}`}><strong>{line.role === 'assistant' ? 'Agent' : 'You'}:</strong> {line.content}</p>)}
     </div>}
     {error && <p className="tp-voice-agent-error" role="alert">{error}</p>}
-    {wakeError && <p className={wakeError.startsWith('Hey TaskPilot heard') ? 'tp-voice-agent-status' : 'tp-voice-agent-error'} role="status">{wakeError}</p>}
-    {wakeEnabled && !active && <div className="tp-wake-status" role="status"><span className="tp-wake-dot" /> Quietly listening for “Hey TaskPilot”</div>}
     {active
       ? <button type="button" className="tp-voice-agent-button is-stop" disabled={busy} onClick={() => void stop()}>{busy ? 'Ending…' : 'End voice session'}</button>
       : <div className="tp-voice-agent-actions">
           <button type="button" className="tp-voice-agent-manual" disabled={busy} onClick={() => void start()}>{busy ? 'Connecting…' : 'Start voice session'}</button>
         </div>}
-    <small>Wake listening stays on only while enabled and TaskPilot is open. Your browser may process wake-word audio online. Internet and microphone access are required.</small>
-    <div className="tp-wake-toggle-row">
-      <div title={wakeError || (active ? 'Live voice conversation' : 'Wake phrase')}><strong>Hey TaskPilot</strong><span>{active ? 'Live conversation' : wakeError || 'Wake phrase'}</span></div>
-      <button type="button" role="switch" aria-checked={wakeEnabled} aria-label={active ? 'End Hey TaskPilot voice session' : wakeEnabled ? 'Turn Hey TaskPilot wake phrase off' : 'Turn Hey TaskPilot wake phrase on'} title={active ? 'Click to end the live voice conversation' : wakeError || 'Toggle Hey TaskPilot wake phrase'}
-        className={'tp-wake-toggle ' + (wakeEnabled || active ? 'is-on' : '')} disabled={busy}
-        onClick={toggleWakeControl}>
-        <span>{active ? 'LIVE' : wakeEnabled ? 'ON' : 'OFF'}</span><i />
-      </button>
-    </div>
+    <small>Internet and microphone access are required. End the session to turn the microphone off.</small>
   </section>
 }
 

@@ -292,8 +292,8 @@ export function FloatingBot({
       setOpen(true)
     }
     const onVoiceState = (event: Event) => {
-      const detail = (event as CustomEvent<{ wakeEnabled: boolean; active: boolean; busy: boolean }>).detail
-      const locked = Boolean(detail?.wakeEnabled || detail?.active || detail?.busy)
+      const detail = (event as CustomEvent<{ active: boolean; busy: boolean }>).detail
+      const locked = Boolean(detail?.active || detail?.busy)
       voiceCaptureLockedRef.current = locked
       setVoiceCaptureLocked(locked)
       setVoiceSessionActive(Boolean(detail?.active))
@@ -918,7 +918,7 @@ export function FloatingBot({
 
           {tab === 'voice' && mode === 'workspace' && <div className="tp-voice-agent-shortcut">
             <strong>Live voice agent</strong>
-            <p>{voiceSessionActive ? 'The voice conversation is active. Your words and TaskPilot replies stay here.' : voiceCaptureLocked ? 'Hey TaskPilot is listening. Say the wake phrase to start; the conversation will stay here.' : 'Turn on Hey TaskPilot below the sidebar name, or start a voice session here.'}</p>
+            <p>{voiceSessionActive ? 'The voice conversation is active. Your words and TaskPilot replies stay here.' : voiceCaptureLocked ? 'Connecting to TaskPilot voice. Your conversation will stay here.' : 'Start a voice session here whenever you are ready.'}</p>
             {voiceIdleNotice && <div className="tp-voice-agent-status" role="status">{voiceIdleNotice}</div>}
             {liveVoiceLines.length > 0 && <div className="tp-bot-live-transcript" aria-label="Live voice conversation" aria-live="polite">
               {liveVoiceLines.map(line => <div key={line.id} className={`tp-bot-msg ${line.role}`}>
@@ -958,7 +958,7 @@ export function FloatingBot({
               </div>
 
               <div className="tp-bot-messages" ref={listRef} aria-live="polite">
-                {voiceCaptureLocked && <div className="tp-bot-voice-lock" role="status">Hey TaskPilot is listening. Bot microphone capture is paused; live voice turns appear here.</div>}
+                {voiceCaptureLocked && <div className="tp-bot-voice-lock" role="status">The voice session is active. Live voice turns appear here.</div>}
                 {messages.map(msg => (
                   <div key={msg.id} className={`tp-bot-msg ${msg.role}`}>
                     <p>{msg.text}</p>
@@ -1049,8 +1049,8 @@ export function FloatingBot({
                   <button
                     type="button"
                     className={`tp-bot-mic ${recording ? 'is-recording' : ''}`}
-                    title={voiceCaptureLocked ? 'Unavailable while Hey TaskPilot is listening or in a live session' : recording ? 'Stop recording' : 'Voice input'}
-                    aria-label={voiceCaptureLocked ? 'Voice input paused while the voice agent is active' : recording ? 'Stop recording' : 'Voice input'}
+                    title={voiceCaptureLocked ? 'Unavailable while a live voice session is active' : recording ? 'Stop recording' : 'Voice input'}
+                    aria-label={voiceCaptureLocked ? 'Voice input unavailable while the voice agent is active' : recording ? 'Stop recording' : 'Voice input'}
                     disabled={busy || voiceCaptureLocked}
                     onClick={() => void toggleMic()}
                   >
