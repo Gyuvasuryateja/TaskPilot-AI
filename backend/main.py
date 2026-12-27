@@ -24,7 +24,8 @@ import firebase_admin
 from dotenv import load_dotenv
 from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import StreamingResponse
+from fastapi.responses import JSONResponse, StreamingResponse
+from google.api_core.exceptions import ResourceExhausted, RetryError
 from firebase_admin import auth, credentials, firestore
 from pydantic import BaseModel, Field, ValidationError
 from sarvamai import SarvamAI
@@ -49,6 +50,7 @@ SCRIPT_RANGES = {
 
 
 async def scheduler():
+    next_prune = 0.0
     while True:
         actor_store.prune_guests(time.time())
         actor_store.prune_expired_jobs(now() - timedelta(minutes=30))
@@ -64,10 +66,16 @@ async def scheduler():
         if os.getenv("FIREBASE_PROJECT_ID"):
             try:
                 await asyncio.to_thread(schedule_all)
-                await asyncio.to_thread(prune_firebase_jobs)
+                if time.monotonic() >= next_prune:
+                    await asyncio.to_thread(prune_firebase_jobs)
+                    next_prune = time.monotonic() + 3600
+            except (ResourceExhausted, RetryError):
+                log.warning("Firestore quota or retry limit reached; delaying scheduled processing")
+                await asyncio.sleep(900)
+                continue
             except Exception:
                 log.exception("Scheduled processing failed")
-        await asyncio.sleep(60)
+        await asyncio.sleep(300)
 
 
 @asynccontextmanager
@@ -500,31 +508,34 @@ def save_task(uid, data):
 
 
 def reschedule(uid):
-    # Move overdue unfinished time slots into successive 25-minute slots.
+    # Read pending tasks once and load the profile only when a slot needs moving.
     docs = list(tasks(uid).where("status", "==", "pending").stream())
+    pending = [doc.to_dict() for doc in docs]
     current = now()
-    occupied = [d.to_dict().get("scheduled") for d in docs]
+    overdue = [(doc, data) for doc, data in zip(docs, pending)
+               if data.get("scheduled") and data["scheduled"] + timedelta(minutes=25) < current]
+    if not overdue:
+        return pending
+    occupied = [data.get("scheduled") for data in pending]
     profile = user_ref(uid).get()
     tz = ZoneInfo((profile.to_dict() or {}).get("timezone", "Asia/Kolkata"))
-    for doc in docs:
-        data = doc.to_dict()
-        scheduled = data.get("scheduled")
-        if scheduled and scheduled + timedelta(minutes=25) < current:
-            slot = next_focus_slot(current + timedelta(minutes=5), occupied, tz)
-            if slot is None:
-                continue
-            doc.reference.update({"scheduled": slot, "reschedules": firestore.Increment(1)})
-            occupied.append(slot)
+    for doc, data in overdue:
+        slot = next_focus_slot(current + timedelta(minutes=5), occupied, tz)
+        if slot is None:
+            continue
+        doc.reference.update({"scheduled": slot, "reschedules": firestore.Increment(1)})
+        data["scheduled"] = slot
+        occupied.append(slot)
+    return pending
 
 
 def process_user(uid, timezone_name):
     tz = ZoneInfo(timezone_name)
-    reschedule(uid)
+    pending = reschedule(uid)
     local = now().astimezone(tz)
     process_agent_schedules(uid)
     if local.hour < 9:
         return
-    pending = [d.to_dict() for d in tasks(uid).where("status", "==", "pending").stream()]
     if not pending:
         return
     ref = user_ref(uid).collection("reminders").document(local.date().isoformat())
@@ -538,14 +549,20 @@ def schedule_all():
     for doc in firebase().collection("users").stream():
         try:
             process_user(doc.id, doc.to_dict().get("timezone", "Asia/Kolkata"))
+        except (ResourceExhausted, RetryError):
+            raise
         except Exception:
             log.exception("Scheduled processing failed for a workspace")
         try:
             automation_tick(doc.id)
+        except (ResourceExhausted, RetryError):
+            raise
         except Exception:
             log.exception("Automation scheduling failed for a workspace")
         try:
             research_tick(doc.id, user_ref, LANGUAGE_NAMES)
+        except (ResourceExhausted, RetryError):
+            raise
         except Exception:
             log.exception("Research scheduling failed for a workspace")
 
@@ -555,10 +572,11 @@ def prune_firebase_jobs():
     for user_doc in firebase().collection("users").stream():
         for collection_name in ("website_jobs", "document_jobs", "dubbing_jobs"):
             try:
-                for job in user_doc.reference.collection(collection_name).stream():
-                    created = (job.to_dict() or {}).get("created")
-                    if created and created < cutoff:
-                        job.reference.delete()
+                expired = user_doc.reference.collection(collection_name).where("created", "<", cutoff).limit(100)
+                for job in expired.stream():
+                    job.reference.delete()
+            except (ResourceExhausted, RetryError):
+                raise
             except Exception:
                 log.exception("Could not prune expired %s for a workspace", collection_name)
 
@@ -646,6 +664,18 @@ def reminders(uid=Depends(user)):
         "created", direction=firestore.Query.DESCENDING).limit(10).stream()]
 
 
+@app.exception_handler(ResourceExhausted)
+async def firestore_quota_error(request: Request, exc: ResourceExhausted):
+    return JSONResponse(status_code=503, content={"detail": "Workspace storage quota is exhausted. Please try again after the quota resets or contact the workspace owner."})
+
+
+@app.exception_handler(RetryError)
+async def firestore_retry_error(request: Request, exc: RetryError):
+    if isinstance(exc.cause, ResourceExhausted):
+        return await firestore_quota_error(request, exc.cause)
+    return JSONResponse(status_code=503, content={"detail": "Workspace storage is temporarily unavailable. Please try again shortly."})
+
+
 @app.get("/health")
 def health():
     return {"status": "ok"}
@@ -653,7 +683,6 @@ def health():
 
 @app.get("/tasks")
 def list_tasks(uid=Depends(user)):
-    reschedule(uid)
     return [serialize({"id": d.id, **d.to_dict()}) for d in tasks(uid).stream()]
 
 

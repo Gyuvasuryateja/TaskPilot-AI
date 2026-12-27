@@ -343,6 +343,7 @@ function Workspace({ user, mode, guestId, initialPage, theme, onToggleTheme, onO
       if (logResult.status === 'fulfilled') setLogs(logResult.value)
       const failed = [taskResult, logResult, reminderResult].find(r => r.status === 'rejected')
       if (failed?.status === 'rejected') setError(failed.reason instanceof Error ? failed.reason.message : 'Workspace refresh failed.')
+      else setError(previous => /^(Cannot reach TaskPilot’s backend|Workspace storage |Workspace refresh failed|The backend took too long)/.test(previous) ? '' : previous)
       const reminders = reminderResult.status === 'fulfilled' ? reminderResult.value : []
       for (const reminder of reminders) {
         if (!reminderIds.current.has(reminder.id)) {
@@ -366,8 +367,10 @@ function Workspace({ user, mode, guestId, initialPage, theme, onToggleTheme, onO
       } catch (e) { setError((e as Error).message) }
       finally { await refresh() }
     })()
-    const id = window.setInterval(() => void refresh(), 60000)
-    return () => clearInterval(id)
+    const refreshVisible = () => { if (document.visibilityState === 'visible') void refresh() }
+    const id = window.setInterval(refreshVisible, 300000)
+    document.addEventListener('visibilitychange', refreshVisible)
+    return () => { clearInterval(id); document.removeEventListener('visibilitychange', refreshVisible) }
   }, [mode, refresh])
   useEffect(() => {
     if (mode !== 'user') return
