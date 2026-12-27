@@ -237,11 +237,14 @@ The feature uses Gemini URL Context with the existing backend `GEMINI_API_KEY` a
 
 ## Automation Center
 
+The current web interface prepares email drafts. After reviewing and approving a message, choose **Open email app** or **Open in Gmail**, then press Send in that app. No SMTP password or Google Cloud setup is required. TaskPilot cannot confirm delivery or send these drafts on a schedule. Existing SMTP jobs remain supported by the backend.
+
+
 Open **Automation center** while signed in. Describe a document, an email with an explicit recipient, or a desktop action. Review each generated action and its full content before starting. Documents are saved as downloadable Markdown or text. Email and desktop actions require approval. Select the per-action approval checkbox before starting or scheduling to authorize that exact action in advance. Unselected actions stop for approval when reached.
 
 Scheduled jobs run on the backend while it is online and require a Firebase workspace. Scheduled execution checks approximately once a minute on the existing backend scheduler. Use the default single backend instance and one Uvicorn worker for this implementation. The in-process lock does not coordinate multiple backend processes. A paused or sleeping server may run jobs late. A connected desktop must be running to receive desktop actions.
 
-### Email
+### Legacy SMTP email
 
 Under **Connect email and desktop**, save the Gmail or Outlook SMTP address and an app password where the provider permits SMTP password authentication. The backend encrypts the credential using TASKPILOT_SECRET_ENCRYPTION_KEY. Provider policies can disable password SMTP; Microsoft 365 often requires OAuth, which this connector does not support. Saving credentials does not test them. An approved send reports SMTP acceptance, which does not guarantee delivery. Check the mailbox before retrying an uncertain send.
 

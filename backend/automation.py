@@ -10,6 +10,7 @@ import threading
 from datetime import datetime, timedelta, timezone
 from email.message import EmailMessage
 from urllib.parse import urlsplit
+from typing import Literal
 from fastapi import APIRouter, Depends, Header, HTTPException
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
@@ -37,6 +38,7 @@ class Plan(BaseModel):
     actions: list[Action] = Field(min_length=1, max_length=8)
 
 class Start(BaseModel):
+    email_mode: Literal["draft", "smtp"] = "smtp"
     scheduled_at: datetime | None = None
     approved_actions: list[int] = Field(default_factory=list, max_length=8)
 
@@ -151,8 +153,11 @@ def create_automation_router(user_dep, user_ref, firebase, sarvam, encryption_bo
                     if action["kind"] == "create_document":
                         action["result"] = "Document saved and available to download."
                     elif action["kind"] == "send_email":
-                        send_mail(uid, action)
-                        action["result"] = "SMTP server accepted the message. Recipient delivery is not confirmed."
+                        if job.get("email_mode") == "draft":
+                            action["result"] = "Email draft prepared. Open it in your email app and press Send."
+                        else:
+                            send_mail(uid, action)
+                            action["result"] = "SMTP server accepted the message. Recipient delivery is not confirmed."
                     else:
                         raise ValueError("Unsupported action.")
                     action["status"] = "completed"
@@ -244,12 +249,14 @@ def create_automation_router(user_dep, user_ref, firebase, sarvam, encryption_bo
                 for i in data.approved_actions
             ):
                 raise HTTPException(422, "Invalid approval selection.")
+            if due and data.email_mode == "draft" and any(a["kind"] == "send_email" for a in job["actions"]):
+                raise HTTPException(422, "Email drafts must be opened manually and cannot be scheduled.")
             if due and uid.startswith("local_"):
                 raise HTTPException(503, "Scheduled automation requires a Firebase workspace.")
             for i in data.approved_actions:
                 job["actions"][i]["status"] = "approved"
             ref.update({"actions": job["actions"], "status": "scheduled" if due else "running",
-                        "scheduled_at": due, "updated": stamp()})
+                        "email_mode": data.email_mode, "scheduled_at": due, "updated": stamp()})
             if not due:
                 advance(uid, ref)
             return public_job(ref.get())

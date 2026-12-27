@@ -4,18 +4,20 @@ import { apiBase, getActorHeaders, request } from './api'
 import './automation.css'
 
 type Action = { kind: string; name: string; content: string; to: string; subject: string; url: string; app: string; status: string; result?: string }
-type Job = { id: string; goal: string; status: string; actions: Action[]; scheduled_at?: string; created: string }
-type Mail = { connected: boolean; address: string }
-const labels: Record<string, string> = { create_document: 'Create document', send_email: 'Send email', open_url: 'Open website', open_app: 'Open application', write_file: 'Create desktop file' }
+type Job = { email_mode?: 'draft' | 'smtp'; id: string; goal: string; status: string; actions: Action[]; scheduled_at?: string; created: string }
+const labels: Record<string, string> = { create_document: 'Create document', send_email: 'Prepare email', open_url: 'Open website', open_app: 'Open application', write_file: 'Create desktop file' }
 const sensitive = (a: Action) => a.kind !== 'create_document'
+
+function emailDraftLink(action: Action) {
+  return 'mailto:' + encodeURIComponent(action.to).replace(/%40/g, '@') + '?subject=' + encodeURIComponent(action.subject) + '&body=' + encodeURIComponent(action.content)
+}
+function gmailDraftLink(action: Action) {
+  return 'https://mail.google.com/mail/?' + new URLSearchParams({ view: 'cm', fs: '1', to: action.to, su: action.subject, body: action.content }).toString()
+}
 
 export function AutomationCenter({ guest, onSignIn }: { guest: boolean; onSignIn: () => void }) {
   const [goal, setGoal] = useState('')
   const [jobs, setJobs] = useState<Job[]>([])
-  const [mail, setMail] = useState<Mail>({ connected: false, address: '' })
-  const [provider, setProvider] = useState('gmail')
-  const [address, setAddress] = useState('')
-  const [password, setPassword] = useState('')
   const [token, setToken] = useState('')
   const [device, setDevice] = useState(false)
   const [busy, setBusy] = useState(false)
@@ -24,8 +26,7 @@ export function AutomationCenter({ guest, onSignIn }: { guest: boolean; onSignIn
   const [times, setTimes] = useState<Record<string, string>>({})
 
   const refresh = useCallback(async () => {
-    const [list, mailbox] = await Promise.all([request<Job[]>('/automation/jobs'), request<Mail>('/automation/mail')])
-    setJobs(list); setMail(mailbox)
+    setJobs(await request<Job[]>('/automation/jobs'))
   }, [])
   useEffect(() => {
     if (guest) return
@@ -51,6 +52,7 @@ export function AutomationCenter({ guest, onSignIn }: { guest: boolean; onSignIn
     const time = times[job.id]
     if (scheduled && (!time || new Date(time).getTime() <= Date.now())) throw new Error('Choose a future date and time.')
     await request('/automation/jobs/' + job.id + '/start', {
+      email_mode: 'draft',
       scheduled_at: scheduled ? new Date(time).toISOString() : null,
       approved_actions: selected[job.id] || [],
     })
@@ -59,19 +61,12 @@ export function AutomationCenter({ guest, onSignIn }: { guest: boolean; onSignIn
 
   if (guest) return <section className="panel automation"><h2>Automation center</h2><p>Sign in to connect a mailbox or pair a desktop and keep automation history.</p><button className="primary" onClick={onSignIn}>Sign in</button></section>
   return <section className="panel automation">
-    <div className="automation-head"><div><div className="eyebrow">EXECUTION TOOLS</div><h2>Automation center</h2><p>Create documents, send approved emails and run approved actions on a paired computer.</p></div><ShieldCheck size={22} /></div>
+    <div className="automation-head"><div><div className="eyebrow">EXECUTION TOOLS</div><h2>Automation center</h2><p>Create documents, prepare email drafts and run approved actions on a paired computer.</p></div><ShieldCheck size={22} /></div>
     {error && <div role="alert" className="error">{error}</div>}
     <details className="automation-settings"><summary>Connect email and desktop</summary>
       <div className="automation-settings-grid">
-        <div><h3>Email connection</h3><p>{mail.connected ? 'Saved mailbox · ' + mail.address : 'Connect a mailbox with SMTP access. Credentials are encrypted on the server.'}</p>
-          <form onSubmit={e => { e.preventDefault(); void run(async () => { await request('/automation/mail', { provider, address, password }, 'PUT'); setPassword(''); await refresh() }) }}>
-            <label>Provider<select value={provider} onChange={e => setProvider(e.target.value)}><option value="gmail">Gmail</option><option value="outlook">Outlook / Microsoft 365</option></select></label>
-            <label>Email address<input type="email" required value={address} onChange={e => setAddress(e.target.value)} autoComplete="email" /></label>
-            <label>SMTP app password<input type="password" required minLength={8} value={password} onChange={e => setPassword(e.target.value)} autoComplete="new-password" /></label>
-            <button className="secondary" disabled={busy}>Save mailbox</button>
-          </form>
-          {mail.connected && <button className="text-btn" disabled={busy} onClick={() => void run(async () => { await request('/automation/mail', undefined, 'DELETE'); await refresh() })}>Disconnect mailbox</button>}
-          <small>Requires a provider that permits SMTP password authentication. Saving does not verify delivery.</small>
+        <div><h3>Email drafts</h3><p>No mailbox setup is needed. TaskPilot prepares the message, then you open it in your email app and press Send.</p>
+          <small>Drafts cannot send automatically or on a schedule. Your email app chooses the sending account.</small>
         </div>
         <div><h3>Desktop companion</h3><p>Run the local companion while approved actions are waiting. Pairing replaces the previous token.</p>
           <button className="secondary" disabled={busy} onClick={() => void run(async () => { const r = await request<{ token: string }>('/automation/device-key', {}); setToken(r.token) })}>Generate pairing token</button>
@@ -97,14 +92,21 @@ export function AutomationCenter({ guest, onSignIn }: { guest: boolean; onSignIn
         {action.url && <p>URL · {action.url}</p>}{action.app && <p>Application · {action.app}</p>}
         {action.content && <details><summary>Review full content</summary><pre>{action.content}</pre></details>}
         {action.result && <p>{action.result}</p>}
-        {job.status === 'draft' && sensitive(action) && <label className="automation-check"><input type="checkbox" checked={(selected[job.id] || []).includes(index)} onChange={e => setSelected(prev => ({ ...prev, [job.id]: e.target.checked ? [...(prev[job.id] || []), index] : (prev[job.id] || []).filter(i => i !== index) }))} /> Approve this exact action for unattended execution</label>}
+        {job.status === 'draft' && sensitive(action) && <label className="automation-check"><input type="checkbox" checked={(selected[job.id] || []).includes(index)} onChange={e => setSelected(prev => ({ ...prev, [job.id]: e.target.checked ? [...(prev[job.id] || []), index] : (prev[job.id] || []).filter(i => i !== index) }))} /> Approve this exact action</label>}
         {action.status === 'awaiting_approval' && job.status === 'awaiting_approval' && <button className="primary" disabled={busy} onClick={() => void run(async () => { await request('/automation/jobs/' + job.id + '/approve/' + index, {}); await refresh() })}>Approve this action</button>}
+        {action.kind === 'send_email' && action.status === 'completed' && job.email_mode === 'draft' && <div className="automation-controls">
+          <a className="primary" href={emailDraftLink(action)}>Open email app</a>
+          <a className="secondary" href={gmailDraftLink(action)} target="_blank" rel="noopener noreferrer">Open in Gmail</a>
+          <small>Review and press Send in your email app. TaskPilot cannot confirm delivery.</small>
+        </div>}
         {action.kind === 'create_document' && action.status === 'completed' && <button className="secondary" onClick={() => void run(() => download(job, index))}><Download size={15} /> Download</button>}
       </div>)}
       {job.status === 'draft' && <div className="automation-controls">
         <button className="primary" disabled={busy} onClick={() => void run(() => start(job, false))}><Play size={15} /> Start now</button>
-        <label>Schedule time<input type="datetime-local" value={times[job.id] || ''} onChange={e => setTimes(prev => ({ ...prev, [job.id]: e.target.value }))} /></label>
-        <button className="secondary" disabled={busy || !times[job.id]} onClick={() => void run(() => start(job, true))}>Schedule</button>
+        {job.actions.some(a => a.kind === 'send_email') ? <small>Email drafts require manual sending and cannot be scheduled.</small> : <>
+          <label>Schedule time<input type="datetime-local" value={times[job.id] || ''} onChange={e => setTimes(prev => ({ ...prev, [job.id]: e.target.value }))} /></label>
+          <button className="secondary" disabled={busy || !times[job.id]} onClick={() => void run(() => start(job, true))}>Schedule</button>
+        </>}
       </div>}
       {['draft', 'scheduled', 'awaiting_approval', 'waiting_device'].includes(job.status) && <button className="text-btn" disabled={busy} onClick={() => void run(async () => { await request('/automation/jobs/' + job.id + '/cancel', {}); await refresh() })}><X size={14} /> Cancel remaining actions</button>}
     </article>)}

@@ -52,6 +52,21 @@ class AutomationTests(unittest.TestCase):
         self.assertEqual(response.json()["status"], "awaiting_approval")
         self.assertEqual(self.client.get(route + "/document/0").text, "# Report")
         self.assertEqual(self.client.post(route + "/approve/1").json()["status"], "failed")
+    def test_email_draft_never_sends(self):
+        job = self.plan([{"kind": "send_email", "to": "person@example.com", "subject": "Hi", "content": "Hello"}],
+                        "Draft email to person@example.com")
+        route = "/automation/jobs/" + job["id"]
+        with patch("automation.smtplib.SMTP_SSL") as smtp:
+            self.assertEqual(self.client.post(route + "/start", json={
+                "email_mode": "draft", "scheduled_at": (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat()
+            }).status_code, 422)
+            self.assertEqual(self.client.post(route + "/start", json={"email_mode": "draft"}).json()["status"], "awaiting_approval")
+            result = self.client.post(route + "/approve/0").json()
+            self.assertEqual(result["status"], "completed")
+            self.assertEqual(result["email_mode"], "draft")
+            self.assertIn("press Send", result["actions"][0]["result"])
+            smtp.assert_not_called()
+
     def test_desktop_approval_and_result(self):
         job = self.plan([{"kind": "open_url", "url": "https://example.com"}])
         route = "/automation/jobs/" + job["id"]
