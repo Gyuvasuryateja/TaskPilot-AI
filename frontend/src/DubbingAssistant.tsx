@@ -59,7 +59,7 @@ export function DubbingAssistant() {
   }
 
   return <>
-    <div className="heading"><div><div className="eyebrow">CONTENT STUDIO · DUBBING</div><h1>Localize study media</h1>
+    <div className="heading"><div><div className="eyebrow">Content Studio · Dubbing</div><h1>Localize study media</h1>
       <p>Turn a lecture or explainer you have rights to use into audio and subtitles in a selected Indian language.</p></div></div>
     <section className="panel dubbing-panel">
       <div className="dubbing-intro"><span className="dubbing-icon"><Clapperboard size={21} /></span><div>
@@ -93,7 +93,7 @@ export function DubbingAssistant() {
         <progress max="100" value={status.progress} /><small>Job {jobId}</small></div>}
       {error && <div className="error banner" role="alert">{error}</div>}
     </section>
-    {!!status?.exports.length && <section className="panel dubbing-panel dubbing-outputs"><div className="panel-head"><div><div className="eyebrow">READY FILES</div><h2>Dubbed outputs</h2></div></div>
+    {!!status?.exports.length && <section className="panel dubbing-panel dubbing-outputs"><div className="panel-head"><div><div className="eyebrow">Ready files</div><h2>Dubbed outputs</h2></div></div>
       {status.exports.filter(item => item.url).map(item => <a className="dubbing-download" href={item.url} target="_blank" rel="noreferrer" key={item.type}>
         <span>{item.type === 'srt' ? <Captions size={18} /> : <Download size={18} />}{item.type === 'srt' ? 'Subtitles (.srt)' : 'Dubbed audio (.wav)'}</span><small>{languages.find(([code]) => code === item.language)?.[1] || item.language}</small>
       </a>)}

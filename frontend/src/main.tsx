@@ -1,18 +1,22 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
-import { onAuthStateChanged, signInWithEmailAndPassword, createUserWithEmailAndPassword, signOut, type User } from 'firebase/auth'
-import { Activity, ArrowDownRight, ArrowRight, AudioLines, BarChart3, Bell, CalendarDays, Check, CheckCircle2, ChevronDown, ChevronRight, Circle, Clock3, Flame, LayoutDashboard, ListChecks, LogOut, Mic, Pause, Play, Plus, RotateCcw, Send, MessageSquareText, Target, Timer, Volume2, X, ClipboardCheck, BookOpen, Globe, Clapperboard } from 'lucide-react'
-import { auth, configured, request, type Task, type FocusLog, type AgentReply } from './api'
+import { EmailAuthProvider, onAuthStateChanged, signInWithEmailAndPassword, createUserWithEmailAndPassword, reauthenticateWithCredential, signOut, updateEmail, updateProfile, type User } from 'firebase/auth'
+import { Activity, ArrowDownRight, ArrowRight, AudioLines, BarChart3, Bell, CalendarDays, Check, CheckCircle2, ChevronDown, ChevronRight, Circle, Clock3, Flame, LayoutDashboard, ListChecks, LogOut, Mic, Moon, Pause, Play, Plus, RotateCcw, Send, MessageSquareText, Sun, Target, Timer, Volume2, X, ClipboardCheck, BookOpen, Globe, Clapperboard } from 'lucide-react'
+import { auth, configured, request, streamRequest, type Task, type FocusLog, type AgentReply } from './api'
 import './style.css'
 import './workspace.css'
 import './immersive.css'
 import './dashboard-refinement.css'
 import './welcome-guide.css'
+import './effects.css'
+import './welcome-site.css'
 import { BookAssistant } from './BookAssistant'
 import { WebsiteAssistant } from './WebsiteAssistant'
 import { DubbingAssistant } from './DubbingAssistant'
 import { FloatingBot } from './FloatingBot'
-import { ImmersiveVisual } from './ImmersiveVisual'
+import { CoworkCommandCenter } from './CoworkCommandCenter'
+import { WelcomeSite } from './WelcomeSite'
+import { AmbientGlow, ConfettiLayer, CountUp, TiltFrame, fireConfetti, handleSpotlightMove } from './Effects'
 
 type Page = 'Overview' | 'Tasks' | 'Focus mode' | 'Analytics' | 'AI agent' | 'Book Assistant' | 'Website Assistant' | 'Study media'
 const languages = [
@@ -30,6 +34,8 @@ const nav = [
   { name: 'Website Assistant' as Page, icon: Globe },
   { name: 'Study media' as Page, icon: Clapperboard },
 ]
+const workspaceNav = nav.slice(0, 4)
+const assistantNav = nav.slice(4)
 const day = (v: string | Date) => new Date(v).toLocaleDateString()
 const dateText = (v: string | null) => v ? new Date(v).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : 'Unscheduled'
 const zone = Intl.DateTimeFormat().resolvedOptions().timeZone
@@ -65,123 +71,158 @@ function ReplyText({ text }: { text: string }) {
     ? React.createElement(b.kind, { key: i }, b.lines.map((s, j) => <li key={j}>{inline(s)}</li>))
     : b.kind === 'h' ? <h3 key={i}>{inline(b.lines[0])}</h3> : <p key={i}>{inline(b.lines[0])}</p>)}</div>
 }
-function WelcomeScreen({ onOpen }: { onOpen: (page: Page) => void }) {
-  const features = [
-    { page: 'Overview' as Page, icon: LayoutDashboard, title: 'Workspace overview', description: 'See your schedule and productivity snapshot.' },
-    { page: 'Tasks' as Page, icon: ListChecks, title: 'Task manager', description: 'Organize priorities, deadlines and steps.' },
-    { page: 'AI agent' as Page, icon: MessageSquareText, title: 'AI execution agent', description: 'Turn your requests into actionable plans.' },
-    { page: 'Website Assistant' as Page, icon: Globe, title: 'Website Assistant', description: 'Explore public websites with spoken explanations.' },
-    { page: 'Book Assistant' as Page, icon: BookOpen, title: 'Book Assistant', description: 'Summarize books and listen to explanations.' },
-    { page: 'Study media' as Page, icon: Clapperboard, title: 'Study media localizer', description: 'Dub a lecture into a selected Indian language.' },
-    { page: 'Focus mode' as Page, icon: Timer, title: 'Focus mode', description: 'Work through a timed focus session.' },
-    { page: 'Analytics' as Page, icon: BarChart3, title: 'Productivity analytics', description: 'Review completion trends and streaks.' },
-  ]
-  const sarvamProducts = [
-    { icon: MessageSquareText, title: 'Sarvam 105B', detail: 'Plans work and uses task tools to create or schedule tasks.' },
-    { icon: Activity, title: 'Token Factory', detail: 'Serves TaskPilot’s 105B reasoning and Prism decision calls.' },
-    { icon: Target, title: 'Sarvam Prism', detail: 'Suggests task priorities and supplies confidence scores.' },
-    { icon: Mic, title: 'Saaras', detail: 'Turns recorded voice commands into text.' },
-    { icon: AudioLines, title: 'Dictate', detail: 'Offers another transcription path for recorded speech.' },
-    { icon: Globe, title: 'Mayura', detail: 'Translate text into native Indian scripts.' },
-    { icon: Globe, title: 'Sarvam Translate', detail: 'Translate short text into your selected language.' },
-    { icon: Volume2, title: 'Bulbul v4 Pro', detail: 'Reads agent, book and website explanations aloud.' },
-    { icon: ClipboardCheck, title: 'Document AI', detail: 'Extracts PDF text for review and agent context.' },
-    { icon: Clapperboard, title: 'Content Studio', detail: 'Dubs user-provided lectures into local-language audio and subtitles.' },
-  ]
-  return <main className="welcome-screen">
-    <header className="welcome-header"><Brand /><span>Personal execution workspace</span></header>
-    <section className="welcome-hero">
-      <div className="welcome-copy">
-        <div className="eyebrow">TASKPILOT AI</div>
-        <h1>Turn plans into progress.</h1>
-        <p>Plan tasks, focus on the next step and track your progress with a multilingual AI workspace.</p>
-        <button className="primary" onClick={() => onOpen('AI agent')}><MessageSquareText size={18} /> Open AI agent <ArrowRight size={17} /></button>
-      </div>
-      <ImmersiveVisual />
-    </section>
-    <section className="welcome-resources" aria-label="Workspace features">
-      <h2>Explore the workspace</h2>
-      <div className="welcome-grid">{features.map(({ page, icon: Icon, title, description }) =>
-        <button className="welcome-card" key={page} onClick={() => onOpen(page)}>
-          <span className="welcome-icon"><Icon size={21} /></span>
-          <span><strong>{title}</strong><small>{description}</small></span><ChevronRight size={17} />
-        </button>)}</div>
-    </section>
-    <section className="welcome-guide" aria-labelledby="welcome-guide-title">
-      <div className="welcome-guide-heading">
-        <div className="eyebrow">BEFORE YOU SIGN IN</div>
-        <h2 id="welcome-guide-title">How TaskPilot helps you follow through</h2>
-        <p>Start with a goal. Turn it into doable steps, focus sessions and progress you can see.</p>
-      </div>
-      <div className="welcome-steps">
-        {[
-          ['01', 'Tell TaskPilot your goal', 'Type or speak a goal in English, Telugu, Hindi or another supported Indian language.'],
-          ['02', 'Get a practical plan', 'The Sarvam 105B agent can split work into tasks, set priorities and schedule next steps. Review the plan in your task list.'],
-          ['03', 'Work through one step', 'Choose a task, start Focus mode, mark steps complete and check your progress in Analytics.'],
-          ['04', 'Read and listen', 'Bring in a permitted text PDF or public book, or ask about a public website. Get an explanation in your selected language and hear it aloud.'],
-        ].map(([number, title, description]) => <article className="welcome-step" key={number}>
-          <span className="welcome-step-number">{number}</span>
-          <div><h3>{title}</h3><p>{description}</p></div>
-        </article>)}
-      </div>
-      <div className="welcome-sarvam-products">
-        <div className="welcome-guide-heading">
-          <div className="eyebrow">SARVAM IN THE WORKFLOW</div>
-          <h2>Ten Sarvam resources, each with a job</h2>
-          <p>TaskPilot uses Sarvam for planning, task decisions, voice, translation, document intake and study-media dubbing.</p>
-        </div>
-        <div className="welcome-sarvam-grid">
-          {sarvamProducts.map(({ icon: Icon, title, detail }) => <article className="welcome-product-card" key={title}>
-            <span className="welcome-product-icon"><Icon size={18} /></span>
-            <div><h3>{title}</h3><p>{detail}</p></div>
-          </article>)}
-        </div>
-      </div>
-    </section>
-    <FloatingBot mode="guest" onOpenWorkspace={target => onOpen((target as Page) || 'AI agent')} />
-  </main>
-}
-function AuthScreen({ onBack }: { onBack: () => void }) {
-  const [email, setEmail] = useState(''); const [password, setPassword] = useState('')
-  const [register, setRegister] = useState(false); const [error, setError] = useState(''); const [busy, setBusy] = useState(false)
+function AuthScreen({ onBack, initialRegister = false, theme, onToggleTheme }: { onBack: () => void; initialRegister?: boolean; theme: 'light' | 'dark'; onToggleTheme: () => void }) {
+  const [username, setUsername] = useState(''); const [password, setPassword] = useState('')
+  const [register, setRegister] = useState(initialRegister); const [error, setError] = useState(''); const [busy, setBusy] = useState(false)
+  const normalizeUsername = (value: string) => value.trim().toLowerCase()
+  const usernameEmail = (value: string) => `${normalizeUsername(value)}@taskpilot.local`
+  const newSuffix = () => {
+    const alphabet = 'abcdefghijklmnopqrstuvwxyz0123456789'
+    const bytes = crypto.getRandomValues(new Uint8Array(4))
+    return Array.from(bytes, byte => alphabet[byte % alphabet.length]).join('')
+  }
   async function submit(e: React.FormEvent) {
     e.preventDefault()
     if (!auth) return
     setBusy(true); setError('')
-    try { await (register ? createUserWithEmailAndPassword(auth, email, password) : signInWithEmailAndPassword(auth, email, password)) }
-    catch { setError('Unable to sign in. Check your details and Firebase configuration.') }
+    const entered = register ? normalizeUsername(username).replace(/_+$/, '') : normalizeUsername(username)
+    if (!/^[a-z0-9_]{3,}$/.test(entered) || entered.length > (register ? 20 : 25)) {
+      setError(register ? 'Use 3–20 letters, numbers or underscores for your username.' : 'Enter the full username shown after signup, including its four-character suffix.')
+      setBusy(false)
+      return
+    }
+    if (!register && entered.endsWith('_')) {
+      setError('Enter the full username shown after signup, including its four-character suffix.')
+      setBusy(false)
+      return
+    }
+    try {
+      if (register) {
+        let createdUsername = ''
+        let account: Awaited<ReturnType<typeof createUserWithEmailAndPassword>> | undefined
+        for (let attempt = 0; attempt < 12; attempt++) {
+          createdUsername = `${entered}_${newSuffix()}`
+          try {
+            sessionStorage.setItem('taskpilot_created_username', createdUsername)
+            account = await createUserWithEmailAndPassword(auth, usernameEmail(createdUsername), password)
+            break
+          }
+          catch (err) {
+            sessionStorage.removeItem('taskpilot_created_username')
+            if ((err as { code?: string }).code !== 'auth/email-already-in-use') throw err
+          }
+        }
+        if (!account) throw new Error('Could not generate an available username. Please try again.')
+        await updateProfile(account.user, { displayName: createdUsername })
+      } else {
+        await signInWithEmailAndPassword(auth, usernameEmail(entered), password)
+      }
+    }
+    catch (err) {
+      const code = (err as { code?: string }).code
+      setError(err instanceof Error && !code ? err.message : code === 'auth/invalid-credential' || code === 'auth/user-not-found'
+        ? 'Username or password is incorrect.'
+        : code === 'auth/email-already-in-use'
+          ? 'Could not generate an available username. Please try again.'
+          : 'Unable to continue. Check your details and Firebase configuration.')
+    }
     finally { setBusy(false) }
   }
-  return <main className="auth-screen"><div className="auth-card"><button className="text-btn welcome-back" onClick={onBack}>← Back to welcome</button><Brand /><div className="eyebrow">PERSONAL EXECUTION WORKSPACE</div>
-    <h1>{register ? 'Create your workspace' : 'Welcome to TaskPilot'}</h1>
-    <p>Turn your intentions into a clear plan of action.</p>
-    {!configured && <div className="notice">Configure the Firebase values in frontend/.env to enable sign in. See README.</div>}
-    <form onSubmit={submit}><label>Email<input type="email" required value={email} onChange={e => setEmail(e.target.value)} placeholder="you@example.com" /></label>
-      <label>Password<input type="password" required minLength={6} value={password} onChange={e => setPassword(e.target.value)} placeholder="Your password" /></label>
-      {error && <div className="error">{error}</div>}
-      <button className="primary" disabled={!configured || busy}>{busy ? 'Please wait…' : register ? 'Create account' : 'Sign in'} <ArrowRight size={16} /></button>
-    </form><button className="text-btn" onClick={() => setRegister(!register)}>{register ? 'Already registered? Sign in' : 'New here? Create an account'}</button>
-  </div></main>
+  return <main className="auth-screen">
+    <div className="auth-visual-pane"><img src="/images/auth-studio.jpg" alt="Person writing in a notebook beside a sunny window" />
+      <div className="auth-visual-scrim"><h2>Make room for what matters.</h2><p>Turn plans into steady progress with a calm, multilingual workspace.</p></div>
+    </div>
+    <section className="auth-form-pane"><div className="auth-card">
+      <div className="auth-card-top"><button className="text-btn welcome-back" onClick={onBack}>← Back to TaskPilot</button><button className="icon-btn" aria-label={theme === 'light' ? 'Switch to dark mode' : 'Switch to light mode'} title={theme === 'light' ? 'Dark mode' : 'Light mode'} onClick={onToggleTheme}>{theme === 'light' ? <Moon size={17} /> : <Sun size={17} />}</button></div>
+      <Brand /><div className="eyebrow">PERSONAL EXECUTION WORKSPACE</div>
+      <h1>{register ? 'Create your workspace' : 'Welcome to TaskPilot'}</h1>
+      <p>Turn your intentions into a clear plan of action. Use a username and password to access your workspace.</p>
+      {!configured && <div className="notice">Configure the Firebase values in frontend/.env to enable sign in. See README.</div>}
+      <form onSubmit={submit}><label>Username<input autoComplete="username" required maxLength={register ? 20 : 25} value={username} onChange={e => setUsername(e.target.value)} placeholder={register ? 'Choose a username' : 'Your full username'} /></label>
+        <label>Password<input type="password" required minLength={6} value={password} onChange={e => setPassword(e.target.value)} placeholder="Your password" /></label>
+        {register && <small className="auth-help">Use 3–20 letters, numbers or underscores. TaskPilot adds _ plus four random letters or numbers; save the full username shown after signup.</small>}
+        {!register && <small className="auth-help">Enter the full username shown after signup, including _ and its four-character suffix.</small>}
+        {error && <div className="error">{error}</div>}
+        <button className="primary" disabled={!configured || busy}>{busy ? 'Please wait…' : register ? 'Create account' : 'Sign in'} <ArrowRight size={16} /></button>
+      </form><button className="text-btn auth-switch" onClick={() => setRegister(!register)}>{register ? 'Already registered? Sign in' : 'New here? Create an account'}</button>
+    </div></section>
+  </main>
 }
 function App() {
   const [user, setUser] = useState<User | null>(null); const [loading, setLoading] = useState(true)
-  const [showAccess, setShowAccess] = useState(false)
+  const [showAccess, setShowAccess] = useState(false); const [startWithSignup, setStartWithSignup] = useState(false)
   const [requestedPage, setRequestedPage] = useState<Page>('Overview')
+  const [theme, setTheme] = useState<'light' | 'dark'>(() => {
+    try {
+      const saved = localStorage.getItem('taskpilot-theme')
+      if (saved === 'dark' || saved === 'light') return saved
+    } catch { /* Use the document default when storage is unavailable. */ }
+    return document.documentElement.getAttribute('data-theme') === 'dark' ? 'dark' : 'light'
+  })
+  const toggleTheme = useCallback(() => setTheme(current => current === 'light' ? 'dark' : 'light'), [])
   useEffect(() => {
     if (!auth) { setLoading(false); return }
     return onAuthStateChanged(auth, u => { setUser(u); setLoading(false) })
   }, [])
-  useEffect(() => { if (user) setShowAccess(false) }, [user])
-  if (loading) return <div className="auth-screen">Loading workspace…</div>
-  if (user) return <Workspace key={user.uid} user={user} initialPage={requestedPage} />
-  return showAccess ? <AuthScreen onBack={() => setShowAccess(false)} /> :
-    <WelcomeScreen onOpen={page => { setRequestedPage(page); setShowAccess(true) }} />
+  useEffect(() => {
+    document.documentElement.setAttribute('data-theme', theme)
+    const meta = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]')
+    if (meta) meta.setAttribute('content', theme === 'dark' ? '#0E1117' : '#F8F7F4')
+    try { localStorage.setItem('taskpilot-theme', theme) } catch { /* Theme still applies for this session. */ }
+  }, [theme])
+  let view: React.ReactNode
+  if (loading) view = <div className="auth-screen">Loading workspace…</div>
+  else if (user) view = <Workspace key={user.uid} user={user} initialPage={requestedPage} onToggleTheme={toggleTheme} theme={theme} />
+  else if (showAccess) view = <AuthScreen initialRegister={startWithSignup} onBack={() => setShowAccess(false)} theme={theme} onToggleTheme={toggleTheme} />
+  else view = <WelcomeSite onOpen={page => { setRequestedPage(page); setStartWithSignup(false); setShowAccess(true) }} theme={theme} onToggleTheme={toggleTheme} />
+  return <><AmbientGlow /><ConfettiLayer />{view}</>
 }
-function Workspace({ user, initialPage }: { user: User; initialPage: Page }) {
+function Workspace({ user, initialPage, theme, onToggleTheme }: { user: User; initialPage: Page; theme: 'light' | 'dark'; onToggleTheme: () => void }) {
   const [page, setPage] = useState<Page>(initialPage); const [tasks, setTasks] = useState<Task[]>([])
   const [logs, setLogs] = useState<FocusLog[]>([]); const [error, setError] = useState('')
   const [loaded, setLoaded] = useState(false); const [modal, setModal] = useState(false)
+  const [createdUsername, setCreatedUsername] = useState(() => {
+    const createdUsername = sessionStorage.getItem('taskpilot_created_username')
+    if (createdUsername) sessionStorage.removeItem('taskpilot_created_username')
+    return createdUsername || ''
+  })
   const [notice, setNotice] = useState(''); const [lang, setLang] = useState('en-IN')
+  const [claimUsername, setClaimUsername] = useState(''); const [claimPassword, setClaimPassword] = useState('')
+  const [claimBusy, setClaimBusy] = useState(false); const [claimError, setClaimError] = useState('')
+  const needsUsernameClaim = !!user.email && !user.email.endsWith('@taskpilot.local')
+  async function saveUsername(e: React.FormEvent) {
+    e.preventDefault()
+    if (!auth || !user.email) return
+    const entered = claimUsername.trim().toLowerCase().replace(/_+$/, '')
+    if (!/^[a-z0-9_]{3,20}$/.test(entered)) { setClaimError('Use 3–20 letters, numbers or underscores.'); return }
+    if (!claimPassword) { setClaimError('Enter your current password to confirm this change.'); return }
+    setClaimBusy(true); setClaimError('')
+    const suffix = () => {
+      const alphabet = 'abcdefghijklmnopqrstuvwxyz0123456789'
+      return Array.from(crypto.getRandomValues(new Uint8Array(4)), byte => alphabet[byte % alphabet.length]).join('')
+    }
+    try {
+      await reauthenticateWithCredential(user, EmailAuthProvider.credential(user.email, claimPassword))
+      let chosen = ''
+      let changed = false
+      for (let attempt = 0; attempt < 12; attempt++) {
+        chosen = `${entered}_${suffix()}`
+        try { await updateEmail(user, `${chosen}@taskpilot.local`); changed = true; break }
+        catch (err) {
+          if ((err as { code?: string }).code !== 'auth/email-already-in-use') throw err
+        }
+      }
+      if (!changed) throw new Error('Could not find an available generated username. Please try again.')
+      await updateProfile(user, { displayName: chosen })
+      setClaimPassword(''); setClaimUsername(''); setCreatedUsername(chosen)
+    } catch (err) {
+      const code = (err as { code?: string }).code
+      setClaimError(err instanceof Error && !code ? err.message : code === 'auth/wrong-password' || code === 'auth/invalid-credential'
+        ? 'The current password did not match.'
+        : code === 'auth/requires-recent-login' ? 'Please sign out and sign back in, then set your username again.'
+          : 'Could not set this username. Check the password and try another username.')
+    } finally { setClaimBusy(false) }
+  }
   const [recording, setRecording] = useState(false); const recorder = useRef<MediaRecorder | null>(null)
   const [agentText, setAgentText] = useState(''); const [busy, setBusy] = useState(false)
   const [responseLanguage, setResponseLanguage] = useState('auto')
@@ -202,6 +243,7 @@ function Workspace({ user, initialPage }: { user: User; initialPage: Page }) {
   }, [conversation, busy, page])
   const [speaking, setSpeaking] = useState(false); const audioRef = useRef<HTMLAudioElement | null>(null); const speechRun = useRef(0)
   const [voiceStyle, setVoiceStyle] = useState<'calm' | 'standard' | 'expressive'>('standard')
+  const [focusDuration, setFocusDuration] = useState(25)
   const [focusSeconds, setFocusSeconds] = useState(1500); const [running, setRunning] = useState(false)
   const [focusTask, setFocusTask] = useState(''); const endAt = useRef(0); const notified = useRef(new Set<string>())
   const reminderIds = useRef(new Set<string>())
@@ -244,13 +286,21 @@ function Workspace({ user, initialPage }: { user: User; initialPage: Page }) {
       setFocusSeconds(remaining)
       if (!remaining) {
         setRunning(false); setNotice('Focus session complete!')
-        void request('/focus', { seconds: 1500, task_id: focusTask || null }).then(refresh).catch(e => setError(e.message))
+        fireConfetti()
+        void request('/focus', { seconds: focusDuration * 60, task_id: focusTask || null }).then(refresh).catch(e => setError(e.message))
       }
     }, 250)
     return () => clearInterval(id)
-  }, [running, refresh, focusTask])
-  async function toggleTask(t: Task) {
-    try { await request('/tasks/' + t.id, { status: t.status === 'pending' ? 'completed' : 'pending' }, 'PATCH'); await refresh() }
+  }, [running, refresh, focusTask, focusDuration])
+  async function toggleTask(t: Task, event?: React.MouseEvent<HTMLButtonElement>) {
+    const rect = event?.currentTarget.getBoundingClientRect()
+    try {
+      await request('/tasks/' + t.id, { status: t.status === 'pending' ? 'completed' : 'pending' }, 'PATCH')
+      if (t.status === 'pending' && rect) {
+        fireConfetti(rect.left + rect.width / 2, rect.top + rect.height / 2)
+      }
+      await refresh()
+    }
     catch (e) { setError((e as Error).message) }
   }
   async function step(t: Task, index: number) {
@@ -262,9 +312,37 @@ function Workspace({ user, initialPage }: { user: User; initialPage: Page }) {
     if (!text.trim() || busy) return
     setAgentText(''); setPage('AI agent'); setBusy(true); setError('')
     setConversation(c => [...c, { role: 'user', text }])
+    let streamedReply = ''
+    let streamedLanguage: string | undefined
+    let streamError = ''
+    let completed = false
+    const updateStreamingReply = (value: string, language?: string) => {
+      setConversation(c => {
+        const last = c[c.length - 1]
+        const message = { role: 'agent', text: value, language }
+        return last?.role === 'agent' ? [...c.slice(0, -1), message] : [...c, message]
+      })
+    }
     try {
-      const r = await request<AgentReply>('/agent', { message: text, timezone: zone, response_language: responseLanguage })
-      setConversation(c => [...c, { role: 'agent', text: r.reply || 'Task actions completed.', language: r.language }])
+      await streamRequest('/agent/stream', { message: text, timezone: zone, response_language: responseLanguage, model: 'auto' }, event => {
+        if (event.type === 'token' && typeof event.delta === 'string') {
+          streamedReply += event.delta
+          updateStreamingReply(streamedReply, streamedLanguage)
+        }
+        if (event.type === 'replace' && typeof event.text === 'string') {
+          streamedReply = event.text
+          updateStreamingReply(streamedReply, streamedLanguage)
+        }
+        if (event.type === 'done') {
+          streamedReply = String(event.reply || streamedReply || 'Task actions completed.')
+          streamedLanguage = typeof event.language === 'string' ? event.language : undefined
+          updateStreamingReply(streamedReply, streamedLanguage)
+          completed = true
+        }
+        if (event.type === 'error') streamError = String(event.message || 'Agent stream failed.')
+      })
+      if (streamError) throw new Error(streamError)
+      if (!completed) throw new Error('The response stream ended before TaskPilot completed the reply.')
       await refresh()
     } catch (e) {
       setError((e as Error).message)
@@ -411,12 +489,12 @@ function Workspace({ user, initialPage }: { user: User; initialPage: Page }) {
     && (t.title + ' ' + t.steps.join(' ')).toLowerCase().includes(query.trim().toLowerCase()))
   const todayTasks = pending.filter(t => (t.scheduled && day(t.scheduled) === day(new Date())) || (t.due && day(t.due) === day(new Date())))
   const taskList = (list: Task[], detailed = false) => list.length ? <div className="task-list">{list.map(t => <div className={detailed ? "task-row task-card" : "task-row"} key={t.id}>
-    <button className={'check ' + (t.status === 'completed' ? 'checked' : '')} onClick={() => void toggleTask(t)} aria-label="Toggle task completion">{t.status === 'completed' && <Check size={14} />}</button>
-    <div className="task-body"><strong className={t.status === 'completed' ? 'struck' : ''}>{t.title}</strong>
-      <span><Clock3 size={13} /> {dateText(t.scheduled || t.due)} {t.reschedules > 0 && ' · Rescheduled ' + t.reschedules + '×'}</span>
-      {detailed && t.due && t.scheduled && <span>Deadline · {dateText(t.due)}</span>}
+    <button className={'check ' + (t.status === 'completed' ? 'checked' : '')} onClick={e => void toggleTask(t, e)} aria-label="Toggle task completion">{t.status === 'completed' && <Check size={14} />}</button>
+    <div className="task-body"><strong className={'task-title ' + (t.status === 'completed' ? 'struck' : '')}>{t.title}</strong>
+      <span className="task-meta"><Clock3 size={13} /> {dateText(t.scheduled || t.due)} {t.reschedules > 0 && ' · Rescheduled ' + t.reschedules + '×'}</span>
+      {detailed && t.due && t.scheduled && <span className="task-meta">Deadline · {dateText(t.due)}</span>}
       {detailed && t.steps.length > 0 && <div className="steps">{t.steps.map((s, i) => <label key={i}><input type="checkbox" checked={t.steps_done.includes(i)} onChange={() => void step(t, i)} />{s}</label>)}</div>}
-    </div><span className={'pill ' + t.priority}>{t.priority}</span>
+    </div><span className={'pill priority-text ' + t.priority}>{t.priority}</span>
     {detailed && t.status === 'pending' && <div>
       <button className="text-btn" disabled={productBusy} onClick={() => void triageTask(t)}>Prism triage</button>
       {triageResults[t.id] && <div className="muted">Suggested {triageResults[t.id].priority} ({Math.round((triageResults[t.id].probabilities[triageResults[t.id].priority] || 0) * 100)}%)
@@ -427,36 +505,55 @@ function Workspace({ user, initialPage }: { user: User; initialPage: Page }) {
   </div>)}</div> : <div className="empty"><ListChecks size={24} /><strong>No tasks here yet</strong><span>Create a task or ask the agent to plan one.</span></div>
   function toggleFocus() {
     if (running) setFocusSeconds(Math.max(0, Math.ceil((endAt.current - Date.now()) / 1000)))
-    if (!focusSeconds) setFocusSeconds(1500)
-    if (!running) endAt.current = Date.now() + (focusSeconds || 1500) * 1000
+    if (!focusSeconds) setFocusSeconds(focusDuration * 60)
+    if (!running) endAt.current = Date.now() + (focusSeconds || focusDuration * 60) * 1000
     setRunning(!running)
   }
   return <div className="shell">
     <aside className="sidebar"><Brand /><div className="side-label">WORKSPACE</div>
-      <nav>{nav.map(({ name, icon: Icon }) => <button key={name} className={page === name ? 'nav active' : 'nav'} onClick={() => setPage(name)}><Icon size={19} />{name}{page === name && <ChevronRight className="nav-arrow" size={15} />}</button>)}</nav>
-      <div className="side-bottom"><div className="avatar">{(user.email || 'U')[0].toUpperCase()}</div><div className="user-info"><strong>My workspace</strong><span>{user.email}</span></div><button className="icon-btn" title="Sign out" onClick={() => auth && void signOut(auth)}><LogOut size={17} /></button></div>
+      <nav>{workspaceNav.map(({ name, icon: Icon }) => <button key={name} className={page === name ? 'nav active' : 'nav'} onClick={() => setPage(name)}><Icon size={19} />{name}{name === 'Tasks' && pending.length > 0 && <span className="nav-count">{pending.length}</span>}{page === name && <ChevronRight className="nav-arrow" size={15} />}</button>)}</nav>
+      <div className="side-label assistant-label">ASSISTANTS</div>
+      <nav>{assistantNav.map(({ name, icon: Icon }) => <button key={name} className={page === name ? 'nav active' : 'nav'} onClick={() => setPage(name)}><Icon size={19} />{name}{page === name && <ChevronRight className="nav-arrow" size={15} />}</button>)}</nav>
+      <div className="side-bottom"><div className="avatar">{(user.displayName || createdUsername || 'U')[0].toUpperCase()}</div><div className="user-info"><strong>{user.displayName || createdUsername || 'My workspace'}</strong><span>Signed in</span></div><button className="icon-btn" title="Sign out" onClick={() => auth && void signOut(auth)}><LogOut size={17} /></button></div>
     </aside>
     <main className="main"><header className="topbar"><div className="crumb">Workspace <ChevronRight size={15} /> <strong>{page}</strong></div>
       <div className="top-actions"><label className="language-label" htmlFor="workspace-language">Language</label><select id="workspace-language" value={lang} onChange={e => setLang(e.target.value)} aria-label="Voice language">{languageOptions()}</select>
+      <button className="icon-btn theme-toggle" title={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'} aria-label={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'} onClick={onToggleTheme}>{theme === 'dark' ? <Sun size={18} /> : <Moon size={18} />}</button>
       <button className="icon-btn" title="Due today" onClick={() => setNotice(todayTasks.length + ' tasks scheduled or due today')}><Bell size={19} /></button></div>
       <button className="icon-btn mobile-signout" title="Sign out" aria-label="Sign out" onClick={() => auth && void signOut(auth)}><LogOut size={17} /></button>
     </header>
     <div className="content">
       {error && <div className="error banner">{error}<button onClick={() => setError('')}><X size={16} /></button></div>}
       {notice && <div className="toast">{notice} <button title="Read reminder aloud" onClick={() => void speak(notice)}><Volume2 size={15} /></button></div>}
+      {createdUsername && <div className="notice username-created"><span>Your username is <strong>{createdUsername}</strong>. Use it to sign in next time.</span>
+        <button className="text-btn" onClick={() => void navigator.clipboard?.writeText(createdUsername)}>Copy username</button>
+        <button className="icon-btn" aria-label="Dismiss username reminder" onClick={() => setCreatedUsername('')}><X size={16} /></button>
+      </div>}
+      {needsUsernameClaim && <section className="panel username-claim">
+        <div className="panel-head"><div><div className="eyebrow">ACCOUNT ACCESS</div><h2>Set your username</h2></div></div>
+        <p>Choose a username for future sign-ins. Your workspace and saved tasks stay with this account.</p>
+        <form onSubmit={saveUsername}>
+          <label>Username<input required maxLength={20} autoComplete="username" value={claimUsername} onChange={e => setClaimUsername(e.target.value)} placeholder="Choose a username" /></label>
+          <label>Current password<input required type="password" autoComplete="current-password" value={claimPassword} onChange={e => setClaimPassword(e.target.value)} placeholder="Confirm this account change" /></label>
+          <small className="auth-help">Use 3–20 letters, numbers or underscores. TaskPilot adds _ plus four random letters or numbers; save the full username shown after this change.</small>
+          {claimError && <div className="error">{claimError}</div>}
+          <button className="primary" disabled={claimBusy}>{claimBusy ? 'Saving…' : 'Save username'} <ArrowRight size={16} /></button>
+        </form>
+      </section>}
+      <div key={page} className="fx-page-enter">
       {page === 'Overview' && <>
         <div className="heading"><div><div className="eyebrow"><span className="dot" /> EXECUTION OVERVIEW</div><h1>Your command center</h1><p>Plan clearly. Focus deeply. Get things done.</p></div>
           <button className="primary" onClick={() => setModal(true)}><Plus size={18} /> New task</button></div>
-        <section className="hero"><div className="hero-content"><div className="hero-tag"><MessageSquareText size={14} /> SARVAM AI AGENT</div>
+        <section className="hero fx-spotlight" onPointerMove={handleSpotlightMove}><div className="hero-content"><div className="hero-tag"><MessageSquareText size={14} /> SARVAM AI AGENT</div>
           <h2>From intention to execution.</h2><p>Tell your agent what you need to accomplish. It can plan, prioritize and schedule your work.</p>
           <button className="hero-btn" onClick={() => setPage('AI agent')}>Open AI agent <ArrowRight size={17} /></button></div>
-          <ImmersiveVisual compact />
+          <TiltFrame className="hero-media"><img src="/images/hero-studio.jpg" alt="Warm illustrated studio desk with a planning journal, lamp and plants" /></TiltFrame>
         </section>
         <div className="section-label snapshot-label"><div><div className="eyebrow">WORKSPACE METRICS</div><h2>Performance snapshot</h2></div><span>All time</span></div>
         <div className="stats">
           {[{ icon: CheckCircle2, name: 'Completed', value: completed.length, color: 'mint' }, { icon: ListChecks, name: 'Pending', value: pending.length, color: 'violet' },
             { icon: Flame, name: 'Current streak', value: streak + ' days', color: 'amber' }, { icon: Timer, name: 'Focus time', value: focusMinutes + ' min', color: 'blue' }].map(({ icon: Icon, name, value, color }) =>
-            <div className="stat" key={name}><div className={'stat-icon ' + color}><Icon size={20} /></div><span>{name}</span><strong>{loaded ? value : '—'}</strong></div>)}
+            <div className="stat fx-spotlight" key={name} onPointerMove={handleSpotlightMove}><div className={'stat-icon ' + color}><Icon size={20} /></div><span>{name}</span><strong>{loaded ? <CountUp value={typeof value === 'number' ? value : Number.parseInt(value, 10)} suffix={name === 'Current streak' ? ' days' : name === 'Focus time' ? ' min' : ''} /> : '—'}</strong></div>)}
         </div>
         <div className="lower-grid"><section className="panel"><div className="panel-head"><div><div className="eyebrow">WORK QUEUE</div><h2>Upcoming tasks</h2></div><button className="text-btn" onClick={() => setPage('Tasks')}>View all <ArrowRight size={15} /></button></div>{taskList(sorted.slice(0, 5))}</section>
           <section className="panel"><div className="panel-head"><div><div className="eyebrow">TODAY</div><h2>Schedule</h2></div><CalendarDays size={20} /></div>
@@ -467,9 +564,7 @@ function Workspace({ user, initialPage }: { user: User; initialPage: Page }) {
         <section className="panel tasks-panel">
           <div className="task-tools">
             <input aria-label="Search tasks" placeholder="Search tasks or steps…" value={query} onChange={e => setQuery(e.target.value)} />
-            <select aria-label="Filter by status" value={statusFilter} onChange={e => setStatusFilter(e.target.value as typeof statusFilter)}>
-              <option value="all">All statuses</option><option value="pending">Pending</option><option value="completed">Completed</option>
-            </select>
+            <div className="segmented" role="group" aria-label="Filter by status">{(['all', 'pending', 'completed'] as const).map(status => <button type="button" key={status} className={statusFilter === status ? 'active' : ''} aria-pressed={statusFilter === status} onClick={() => setStatusFilter(status)}>{status === 'all' ? 'All' : status === 'pending' ? 'Pending' : 'Completed'}</button>)}</div>
             <select aria-label="Filter by priority" value={priorityFilter} onChange={e => setPriorityFilter(e.target.value)}>
               <option value="all">All priorities</option><option value="high">High</option><option value="medium">Medium</option><option value="low">Low</option>
             </select>
@@ -482,7 +577,8 @@ function Workspace({ user, initialPage }: { user: User; initialPage: Page }) {
       {page === 'Website Assistant' && <WebsiteAssistant language={lang} speak={speak} speaking={speaking} stopSpeaking={stopSpeaking} />}
       {page === 'Book Assistant' && <BookAssistant language={lang} speak={speak} speaking={speaking} stopSpeaking={stopSpeaking} />}
       {page === 'Study media' && <DubbingAssistant />}
-      {page === 'AI agent' && <><div className="heading"><div><div className="eyebrow">SARVAM 105B</div><h1>AI execution agent</h1><p>Ask for a plan, create tasks or reschedule existing work.</p></div></div>
+      {page === 'AI agent' && <><div className="heading"><div><div className="eyebrow">SARVAM TOKEN FACTORY · COWORK TEAM</div><h1>AI execution agent</h1><p>Plan outcomes with specialist teammates, review the work, then approve task creation.</p></div></div>
+        <CoworkCommandCenter timezone={zone} language={responseLanguage} />
         <details className="panel product-tools">
           <summary>Language and document tools</summary>
           <div className="agent-tool-grid">
@@ -519,7 +615,7 @@ function Workspace({ user, initialPage }: { user: User; initialPage: Page }) {
           <div className="agent-header"><div><div className="eyebrow">CONVERSATION</div><h2>Execution workspace</h2></div><span className="agent-model">Sarvam 105B</span></div>
           <div className="voice-settings"><label htmlFor="reply-language">Reply language</label><select id="reply-language" value={responseLanguage} onChange={e => setResponseLanguage(e.target.value)}><option value="auto">Auto-detect</option>{languageOptions()}</select><label htmlFor="voice-style">Voice delivery</label><select id="voice-style" value={voiceStyle} onChange={e => setVoiceStyle(e.target.value as typeof voiceStyle)}><option value="calm">Calm</option><option value="standard">Standard</option><option value="expressive">Expressive</option></select><span>Bulbul Pro · Auto-detects native scripts. Select a reply language for Marathi or romanized text.</span></div><div className="chat-log" ref={chatLog} aria-live="polite">{!conversation.length && <div className="empty"><MessageSquareText size={28} /><strong>What would you like to accomplish?</strong><span>Choose a prompt to edit before sending.</span>
           <div className="prompt-chips">{['Plan my week', 'Break a project into steps', 'Schedule a focus session'].map(s => <button key={s} onClick={() => { setAgentText(s); composeInput.current?.focus() }}>{s}</button>)}</div></div>}
-          {conversation.map((m, i) => <div className={'bubble ' + m.role} key={i}><div className="bubble-label">{m.role === 'agent' ? 'TaskPilot' : 'You'}</div>{m.role === 'agent' ? <ReplyText text={m.text} /> : <p>{m.text}</p>}{m.role === 'agent' && <button className="text-btn" disabled={speaking} onClick={() => void speak(m.text, m.language || lang)}><Volume2 size={15} /> Read aloud</button>}</div>)}
+          {conversation.map((m, i) => <div className={'bubble ' + m.role} key={i}><div className="bubble-label">{m.role === 'agent' ? 'TaskPilot' : 'You'}</div>{m.role === 'agent' ? <ReplyText text={m.text} /> : <p>{m.text}</p>}{m.role === 'agent' && !busy && <button className="text-btn" disabled={speaking} onClick={() => void speak(m.text, m.language || lang)}><Volume2 size={15} /> Read aloud</button>}</div>)}
           {busy && <div className="muted">Working…</div>}</div>
           <form className="compose agent-compose" onSubmit={e => { e.preventDefault(); void send() }}><textarea ref={composeInput} aria-label="Message to TaskPilot" value={agentText} rows={3}
               onChange={e => setAgentText(e.target.value)} placeholder="Describe a task, a goal, or a schedule…"
@@ -530,12 +626,14 @@ function Workspace({ user, initialPage }: { user: User; initialPage: Page }) {
         </section></>}
       {page === 'Focus mode' && <><div className="heading"><div><div className="eyebrow">DEEP WORK</div><h1>Focus mode</h1><p>One task. One focused interval.</p></div></div>
         <section className="panel focus-panel"><div className="focus-intro"><div className="eyebrow">POMODORO</div><h2>Focus session</h2></div>
-          <div className="timer-ring" style={{ '--progress': ((1500 - focusSeconds) / 1500 * 100) + '%' } as React.CSSProperties}><Timer size={24} /><strong>{String(Math.floor(focusSeconds / 60)).padStart(2, '0')}:{String(focusSeconds % 60).padStart(2, '0')}</strong><span>FOCUS SESSION</span></div>
-          <select disabled={running || focusSeconds < 1500} value={focusTask} onChange={e => setFocusTask(e.target.value)}><option value="">Choose a task (optional)</option>{pending.map(t => <option key={t.id} value={t.id}>{t.title}</option>)}</select>
+          <div className="focus-presets" role="group" aria-label="Focus duration">{[15, 25, 45].map(minutes => <button key={minutes} type="button" className={focusDuration === minutes ? 'active' : ''} aria-pressed={focusDuration === minutes} disabled={running} onClick={() => { setFocusDuration(minutes); setFocusSeconds(minutes * 60) }}>{minutes} min</button>)}</div>
+          <div className={'fx-focus-wrap' + (running ? ' is-running' : '')}><span className="fx-focus-halo" /><span className="fx-focus-halo fx-focus-halo-2" /><div className="timer-ring" style={{ '--progress': (((focusDuration * 60) - focusSeconds) / (focusDuration * 60) * 100) + '%' } as React.CSSProperties}><Timer size={24} /><strong>{String(Math.floor(focusSeconds / 60)).padStart(2, '0')}:{String(focusSeconds % 60).padStart(2, '0')}</strong><span>FOCUS SESSION</span></div></div>
+          <select disabled={running} value={focusTask} onChange={e => setFocusTask(e.target.value)}><option value="">Choose a task (optional)</option>{pending.map(t => <option key={t.id} value={t.id}>{t.title}</option>)}</select>
           <div className="button-row"><button className="primary" onClick={toggleFocus}>{running ? <Pause size={17} /> : <Play size={17} />}{running ? 'Pause' : 'Start focus'}</button>
-            <button className="secondary" onClick={() => { setRunning(false); setFocusSeconds(1500) }}><RotateCcw size={17} /> Reset</button></div>
+            <button className="secondary" onClick={() => { setRunning(false); setFocusSeconds(focusDuration * 60) }}><RotateCcw size={17} /> Reset</button></div>
         </section></>}
       {page === 'Analytics' && <Analytics tasks={tasks} logs={logs} streak={streak} />}
+      </div>
     </div></main>
     <FloatingBot
       mode="workspace"
@@ -609,7 +707,7 @@ function Analytics({ tasks, logs, streak }: { tasks: Task[]; logs: FocusLog[]; s
     <section className="panel analytics-chart"><div className="panel-head"><div><div className="eyebrow">LAST 7 DAYS</div><h2>Completed tasks</h2></div><BarChart3 size={20} /></div>
       <div className="chart" role="img" aria-label={days.map(d => d.label + ': ' + d.count + ' completed').join(', ')}>
         {days.map((d, i) => <div className="bar-col" key={i}><div className="bar-track"><span>{d.count}</span>
-          <div className="bar" style={{ height: (d.count / max * 100) + '%' }} /></div><small>{d.label}</small></div>)}</div>
+          <div className="bar" style={{ height: (d.count / max * 100) + '%', '--bar-delay': i * 55 + 'ms' } as React.CSSProperties} /></div><small>{d.label}</small></div>)}</div>
     </section>
     <section className="panel analytics-note"><div className="eyebrow">SCHEDULING</div><h2>Missed focus slots</h2>
       <p>{tasks.reduce((n, t) => n + (t.reschedules || 0), 0)} automatically rescheduled slots. A slot is counted when it remains pending 25 minutes after its start.</p>

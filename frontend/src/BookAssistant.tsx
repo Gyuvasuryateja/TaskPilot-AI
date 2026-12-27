@@ -97,7 +97,7 @@ export function BookAssistant({ language, speak, speaking, stopSpeaking }: {
     setBook(null); setAnswer(''); setError(''); setShowSources(true)
   }
   return <>
-    <div className="heading"><div><div className="eyebrow">READING WORKSPACE</div>
+    <div className="heading"><div><div className="eyebrow">Reading workspace</div>
       <h1>Book Assistant</h1><p>Read, summarize and listen in your preferred language.</p></div></div>
 
     <section className="panel book-panel book-import">
@@ -137,7 +137,7 @@ export function BookAssistant({ language, speak, speaking, stopSpeaking }: {
     {book && sections.length > 0 && <section className="panel book-panel book-reader">
       <div className="book-section-header">
         <div className="book-section-title"><span className="book-icon"><FileText size={21} /></span>
-          <div><div className="eyebrow">CURRENT BOOK</div><h2 className="book-filename">{book.title}</h2></div></div>
+          <div><div className="eyebrow">Current book</div><h2 className="book-filename">{book.title}</h2></div></div>
         <button className="text-btn" disabled={busy} onClick={closeBook}>Close book</button>
       </div>
       {book.truncated && <p className="book-warning">Only the imported portion is available.</p>}
@@ -170,7 +170,7 @@ export function BookAssistant({ language, speak, speaking, stopSpeaking }: {
         <button className="secondary" disabled={busy || !question.trim()}>Ask question</button>
       </form>
       {answer && <div className="book-answer" aria-live="polite">
-        <div className="book-answer-head"><div><div className="eyebrow">EXPLANATION</div>
+        <div className="book-answer-head"><div><div className="eyebrow">Explanation</div>
           <h3>{languageName(answerLanguage)}</h3></div>
           {speaking ? <button className="secondary" onClick={stopSpeaking}><Square size={15} /> Stop audio</button> :
             <button className="secondary" onClick={() => void speak(answer, answerLanguage, volume / 100)}><Volume2 size={17} /> Read aloud</button>}

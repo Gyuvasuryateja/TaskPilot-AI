@@ -10,6 +10,7 @@ export const auth = configured ? getAuth(initializeApp({
   appId: env.VITE_FIREBASE_APP_ID,
 })) : null
 const base = (env.VITE_API_URL || (env.DEV ? 'http://localhost:8000' : '')).replace(/\/$/, '')
+export const apiBase = base
 export const voiceAgentProxyBase = `${base}/voice-agent/`
 const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
 
@@ -49,6 +50,42 @@ export async function request<T>(path: string, body?: unknown, method?: string):
     } finally { clearTimeout(timer) }
   }
   throw new Error('Cannot reach TaskPilot’s backend. Please try again.')
+}
+
+export async function streamRequest(
+  path: string,
+  body: unknown,
+  onEvent: (event: Record<string, unknown>) => void,
+  signal?: AbortSignal,
+): Promise<void> {
+  if (!base) throw new Error('The backend URL is not configured. Please contact the app owner.')
+  const token = await auth?.currentUser?.getIdToken()
+  if (!token) throw new Error('Please sign in first.')
+  const response = await fetch(base + path, {
+    method: 'POST', signal,
+    headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json', Accept: 'text/event-stream' },
+    body: JSON.stringify(body),
+  })
+  if (!response.ok) {
+    const result = await response.json().catch(() => ({}))
+    throw new Error(typeof result.detail === 'string' ? result.detail : 'The execution service could not start.')
+  }
+  if (!response.body) throw new Error('The browser did not open the execution stream.')
+  const reader = response.body.getReader()
+  const decoder = new TextDecoder()
+  let buffer = ''
+  while (true) {
+    const { done, value } = await reader.read()
+    buffer += decoder.decode(value, { stream: !done })
+    const blocks = buffer.split(/\r?\n\r?\n/)
+    buffer = blocks.pop() || ''
+    for (const block of blocks) {
+      const data = block.split(/\r?\n/).filter(line => line.startsWith('data:')).map(line => line.slice(5).trim()).join('\n')
+      if (!data) continue
+      try { onEvent(JSON.parse(data) as Record<string, unknown>) } catch { /* Ignore malformed upstream events. */ }
+    }
+    if (done) break
+  }
 }
 export type Task = {
   id: string; title: string; priority: 'low' | 'medium' | 'high'; status: 'pending' | 'completed'

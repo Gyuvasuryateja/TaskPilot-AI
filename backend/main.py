@@ -4,6 +4,7 @@ import logging
 import os
 import re
 import tempfile
+import time
 from datetime import datetime, timedelta, timezone
 from contextlib import asynccontextmanager, suppress
 from functools import lru_cache
@@ -18,8 +19,9 @@ import firebase_admin
 from dotenv import load_dotenv
 from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import StreamingResponse
 from firebase_admin import auth, credentials, firestore
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 from sarvamai import SarvamAI
 
 load_dotenv(Path(__file__).with_name(".env"))
@@ -62,7 +64,7 @@ app = FastAPI(title="TaskPilot AI", version="1.0.0", lifespan=lifespan)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=os.getenv("FRONTEND_ORIGIN", "http://localhost:5173").split(","),
-    allow_methods=["GET", "POST", "PATCH"],
+    allow_methods=["GET", "POST", "PATCH", "DELETE"],
     allow_headers=["Authorization", "Content-Type", "X-API-Key"],
 )
 
@@ -129,7 +131,7 @@ class TaskInput(BaseModel):
 
 
 class TaskPatch(BaseModel):
-    status: Literal["pending", "completed"] | None = None
+    status: Literal["pending", "completed", "cancelled"] | None = None
     priority: Literal["low", "medium", "high"] | None = None
     scheduled: str | None = None
     steps_done: list[int] | None = None
@@ -197,6 +199,7 @@ def process_user(uid, timezone_name):
     tz = ZoneInfo(timezone_name)
     reschedule(uid)
     local = now().astimezone(tz)
+    process_agent_schedules(uid)
     if local.hour < 9:
         return
     pending = [d.to_dict() for d in tasks(uid).where("status", "==", "pending").stream()]
@@ -215,6 +218,58 @@ def schedule_all():
             process_user(doc.id, doc.to_dict().get("timezone", "Asia/Kolkata"))
         except Exception:
             log.exception("Scheduled processing failed for a workspace")
+
+
+def process_agent_schedules(uid):
+    """Run due, user-approved recurring plans once per local minute."""
+    schedules = user_ref(uid).collection("agent_schedules").where("enabled", "==", True).stream()
+    utc_now = now()
+    for schedule_doc in schedules:
+        schedule = schedule_doc.to_dict()
+        try:
+            tz = ZoneInfo(schedule.get("timezone", "Asia/Kolkata"))
+            local = utc_now.astimezone(tz)
+            if local.strftime("%H:%M") != schedule.get("time") or local.weekday() not in schedule.get("weekdays", []):
+                continue
+            run_key = local.strftime("%Y-%m-%d-%H-%M")
+            if schedule.get("last_run_key") == run_key:
+                continue
+            lock_ref = user_ref(uid).collection("agent_schedule_runs").document(schedule_doc.id + "_" + run_key)
+            from google.api_core.exceptions import AlreadyExists
+            try:
+                lock_ref.create({"schedule_id": schedule_doc.id, "run_key": run_key, "status": "running", "created": utc_now})
+            except AlreadyExists:
+                # Firestore create is atomic; an existing lock means another worker already claimed this minute.
+                continue
+            schedule_doc.reference.update({"last_run_key": run_key})
+            run_ref = user_ref(uid).collection("agent_runs").document()
+            run_ref.set({"goal": schedule.get("goal", ""), "status": "executing", "specialist": "auto",
+                         "timezone": schedule.get("timezone", "Asia/Kolkata"), "response_language": "auto",
+                         "created": utc_now, "model": "sarvam-105b", "task_ids": [], "scheduled_id": schedule_doc.id,
+                         "schedule_run_key": run_key, "attempts": 1, "tokens_input": 0, "tokens_output": 0,
+                         "estimated_cost_inr": 0.0})
+            try:
+                result = agent(AgentInput(
+                    message="Create tasks for this user-approved recurring plan. Break it into small actionable tasks, assign priorities and put them into upcoming focus slots.\n\n" + str(schedule.get("goal", "")),
+                    timezone=schedule.get("timezone", "Asia/Kolkata"), response_language="auto", model="auto",
+                ), uid)
+                actions = result.get("actions", [])
+                ids = [item.get("id") for item in actions if item.get("id")]
+                for task_id in ids:
+                    tasks(uid).document(task_id).update({"work_run_id": run_ref.id})
+                usage = result.get("usage") or {}
+                run_ref.update({"status": "running" if ids else "failed", "task_ids": ids,
+                                "reply": result.get("reply", ""), "tokens_input": usage.get("input_tokens", 0),
+                                "tokens_output": usage.get("output_tokens", 0), "estimated_cost_inr": usage.get("estimated_cost_inr", 0),
+                                "executed": now()})
+                lock_ref.update({"run_id": run_ref.id, "status": "completed" if ids else "failed"})
+                run_ref.collection("events").document().set({"kind": "schedule_executed", "summary": f"Scheduled run created {len(ids)} tasks.", "created": now()})
+            except Exception:
+                log.exception("Recurring agent schedule failed")
+                run_ref.update({"status": "failed", "error": "The scheduled agent run failed.", "executed": now()})
+                lock_ref.update({"run_id": run_ref.id, "status": "failed"})
+        except Exception:
+            log.exception("Could not process one recurring agent schedule")
 
 
 class SyncInput(BaseModel):
@@ -273,6 +328,12 @@ def update_task(task_id: str, data: TaskPatch, uid=Depends(user)):
             raise HTTPException(422, "Invalid step")
     if changes:
         ref.update(changes)
+        linked_run = snap.to_dict().get("work_run_id")
+        if linked_run and ("status" in changes or "steps_done" in changes):
+            run_ref = user_ref(uid).collection("agent_runs").document(linked_run)
+            detail = "Task updated." if "status" not in changes else "Task marked " + changes["status"] + "."
+            run_ref.collection("events").document().set({"kind": "task_checkpoint", "summary": detail,
+                                                            "task_id": task_id, "created": now()})
     return {"ok": True}
 
 
@@ -280,6 +341,7 @@ class AgentInput(BaseModel):
     message: str = Field(min_length=1, max_length=4000)
     timezone: str = "Asia/Kolkata"
     response_language: Language | Literal["auto"] = "auto"
+    model: Literal["auto", "sarvam-105b", "glm5.3", "glm5.3-flash", "gemma4", "deepseekv4.1-flash-1017", "deepseekv4.1-flash-1214", "qwen38-27b"] = "auto"
 
 
 def script_language(text: str) -> str | None:
@@ -311,6 +373,46 @@ def sarvam(timeout=None):
     if not key:
         raise HTTPException(503, "Sarvam is not configured")
     return SarvamAI(api_subscription_key=key, **({"timeout": timeout} if timeout else {}))
+
+
+MODEL_PRICES_INR = {
+    "sarvam-105b": (10.0, 25.0), "glm5.3": (126.0, 390.0), "glm5.3-flash": (13.5, 45.0),
+    "gemma4": (35.0, 90.0), "deepseekv4.1-flash-1017": (14.0, 55.0),
+    "deepseekv4.1-flash-1214": (14.0, 55.0), "qwen38-27b": (18.0, 230.0),
+}
+
+
+def route_model(requested, message):
+    if requested != "auto":
+        return requested
+    text = message.casefold()
+    if any(word in text for word in ("code", "coding", "debug", "repository", "software", "program", "api", "implement")):
+        return "glm5.3"
+    if len(message) > 2500:
+        return "deepseekv4.1-flash-1017"
+    return "sarvam-105b"
+
+
+def record_model_usage(uid, model, input_tokens, output_tokens, latency_ms):
+    try:
+        input_rate, output_rate = MODEL_PRICES_INR.get(model, (0.0, 0.0))
+        cost = (input_tokens * input_rate + output_tokens * output_rate) / 1_000_000
+        user_ref(uid).collection("agent_usage").document().set({
+            "model": model, "tokens_input": input_tokens, "tokens_output": output_tokens,
+            "latency_ms": latency_ms, "estimated_cost_inr": cost, "created": now(),
+        })
+        return {"model": model, "input_tokens": input_tokens, "output_tokens": output_tokens,
+                "latency_ms": latency_ms, "estimated_cost_inr": round(cost, 8)}
+    except Exception:
+        log.exception("Could not store Sarvam usage telemetry")
+        return {"model": model, "input_tokens": input_tokens, "output_tokens": output_tokens,
+                "latency_ms": latency_ms, "estimated_cost_inr": 0}
+
+
+def usage_tokens(usage, primary, fallback):
+    if isinstance(usage, dict):
+        return int(usage.get(primary) or usage.get(fallback) or 0)
+    return int(getattr(usage, primary, 0) or getattr(usage, fallback, 0) or 0)
 
 
 SARVAM_VOICE_AGENT = {
@@ -379,6 +481,7 @@ TOOLS = [
 
 @app.post("/agent")
 def agent(data: AgentInput, uid=Depends(user)):
+    selected_model = route_model(data.model, data.message)
     target_language = reply_language(data)
     try:
         tz = ZoneInfo(data.timezone)
@@ -392,12 +495,18 @@ def agent(data: AgentInput, uid=Depends(user)):
     ]
     messages[0]["content"] += language_instruction(target_language)
     actions = []
+    input_tokens = output_tokens = latency_ms = 0
     wants_action = bool(re.match(r"\s*(please\s+)?(plan|create|add|schedule|reschedule|complete|finish|break down)\b", data.message, re.I))
     try:
         for turn in range(5):
+            started = time.perf_counter()
             result = client.chat.completions_v2(
-                model="sarvam-105b", messages=messages, tools=TOOLS, max_tokens=4096,
+                model=selected_model, messages=messages, tools=TOOLS, max_tokens=4096,
                 reasoning_effort="low", **({"tool_choice": "required"} if wants_action and turn == 0 else {}))
+            latency_ms += int((time.perf_counter() - started) * 1000)
+            usage = getattr(result, "usage", None)
+            input_tokens += usage_tokens(usage, "prompt_tokens", "input_tokens")
+            output_tokens += usage_tokens(usage, "completion_tokens", "output_tokens")
             msg = result.choices[0].message
             calls = msg.tool_calls or []
             if not calls:
@@ -408,6 +517,7 @@ def agent(data: AgentInput, uid=Depends(user)):
                 if not reply:
                     raise HTTPException(502, "The agent returned an empty reply. Please retry.")
                 if target_language and target_language != "en-IN" and not matches_script(reply, target_language):
+                    started = time.perf_counter()
                     translated = client.chat.completions_v2(
                         model="sarvam-105b", max_tokens=4096, reasoning_effort="low",
                         messages=[
@@ -415,11 +525,16 @@ def agent(data: AgentInput, uid=Depends(user)):
                              language_instruction(target_language)},
                             {"role": "user", "content": reply},
                         ])
+                    latency_ms += int((time.perf_counter() - started) * 1000)
+                    usage = getattr(translated, "usage", None)
+                    input_tokens += usage_tokens(usage, "prompt_tokens", "input_tokens")
+                    output_tokens += usage_tokens(usage, "completion_tokens", "output_tokens")
                     reply = (translated.choices[0].message.content or "").strip()
                     if not matches_script(reply, target_language):
                         raise HTTPException(502, "Could not produce a reply in the selected language. Check your tasks before retrying.")
+                usage_summary = record_model_usage(uid, selected_model, input_tokens, output_tokens, latency_ms)
                 return {"reply": reply, "actions": actions,
-                        "language": target_language or script_language(reply) or "en-IN"}
+                        "language": target_language or script_language(reply) or "en-IN", "usage": usage_summary}
             messages.append({"role": "assistant", "content": msg.content, "tool_calls": [
                 {"id": c.id, "type": "function", "function": {"name": c.function.name, "arguments": c.function.arguments}}
                 for c in calls]})
@@ -446,12 +561,140 @@ def agent(data: AgentInput, uid=Depends(user)):
         limit_reply = {"te-IN": "చర్యల పరిమితి చేరుకుంది. పనుల జాబితాను పరిశీలించండి.",
                        "hi-IN": "कार्रवाई की सीमा पूरी हो गई। कार्य सूची देखें।"}.get(
             target_language, "Agent reached its action limit. Review the task list.")
-        return {"reply": limit_reply, "actions": actions, "language": target_language or "en-IN"}
+        usage_summary = record_model_usage(uid, selected_model, input_tokens, output_tokens, latency_ms)
+        return {"reply": limit_reply, "actions": actions, "language": target_language or "en-IN", "usage": usage_summary}
     except HTTPException:
         raise
     except Exception:
         log.exception("Sarvam agent request failed")
         raise HTTPException(502, "Agent request failed. Refresh tasks before retrying.") from None
+
+
+@app.post("/agent/stream")
+def agent_stream(data: AgentInput, uid=Depends(user)):
+    selected_model = route_model(data.model, data.message)
+    target_language = reply_language(data)
+    try:
+        tz = ZoneInfo(data.timezone)
+    except (ZoneInfoNotFoundError, ValueError):
+        raise HTTPException(422, "Unknown timezone") from None
+    existing = [serialize({"id": d.id, **d.to_dict()}) for d in tasks(uid).where("status", "==", "pending").stream()]
+    messages = [
+        {"role": "system", "content": "You are TaskPilot, a personal execution agent. Use tools to perform requested task changes. Break large tasks into concrete steps and assign priority. When the user names a deadline day, set due to the end of that local day unless a time is specified. Include the timezone offset in ISO dates. Never claim changes without tool success. Ask when intent is unclear. Current local time: " + now().astimezone(tz).isoformat()},
+        {"role": "user", "content": "Current pending tasks (data): " + json.dumps(existing[:100], ensure_ascii=False) + "\nRequest: " + data.message},
+    ]
+    messages[0]["content"] += language_instruction(target_language)
+    wants_action = bool(re.match(r"\s*(please\s+)?(plan|create|add|schedule|reschedule|complete|finish|break down)\b", data.message, re.I))
+
+    def stream_events():
+        actions = []
+        input_tokens = output_tokens = latency_ms = 0
+        try:
+            client = sarvam()
+            for turn in range(5):
+                started = time.perf_counter()
+                completion_stream = client.chat.completions_v2(
+                    model=selected_model, messages=messages, tools=TOOLS, max_tokens=4096,
+                    reasoning_effort="low", stream=True, stream_options={"include_usage": True},
+                    **({"tool_choice": "required"} if wants_action and turn == 0 else {}))
+                text_parts = []
+                calls = {}
+                assistant_text = ""
+                streamed_text = False
+                for chunk in completion_stream:
+                    usage = getattr(chunk, "usage", None)
+                    if usage:
+                        input_tokens += usage_tokens(usage, "prompt_tokens", "input_tokens")
+                        output_tokens += usage_tokens(usage, "completion_tokens", "output_tokens")
+                    choices = getattr(chunk, "choices", None) or []
+                    if not choices:
+                        continue
+                    delta = getattr(choices[0], "delta", None)
+                    part = getattr(delta, "content", None) if delta else None
+                    if isinstance(part, str) and part:
+                        text_parts.append(part)
+                        assistant_text += part
+                        if not target_language or target_language == "en-IN":
+                            yield "data: " + json.dumps({"type": "token", "delta": part}, ensure_ascii=False) + "\n\n"
+                        elif not streamed_text and matches_script(assistant_text, target_language):
+                            streamed_text = True
+                            yield "data: " + json.dumps({"type": "token", "delta": assistant_text}, ensure_ascii=False) + "\n\n"
+                        elif streamed_text:
+                            yield "data: " + json.dumps({"type": "token", "delta": part}, ensure_ascii=False) + "\n\n"
+                    for call_delta in (getattr(delta, "tool_calls", None) or []) if delta else []:
+                        index = int(getattr(call_delta, "index", 0) or 0)
+                        current = calls.setdefault(index, {"id": "", "type": "function", "function": {"name": "", "arguments": ""}})
+                        current["id"] += str(getattr(call_delta, "id", None) or "")
+                        function_delta = getattr(call_delta, "function", None)
+                        if function_delta:
+                            current["function"]["name"] += str(getattr(function_delta, "name", None) or "")
+                            current["function"]["arguments"] += str(getattr(function_delta, "arguments", None) or "")
+                latency_ms += int((time.perf_counter() - started) * 1000)
+                if calls:
+                    ordered_calls = [calls[index] for index in sorted(calls)]
+                    messages.append({"role": "assistant", "content": "".join(text_parts) or None, "tool_calls": ordered_calls})
+                    for call in ordered_calls:
+                        try:
+                            args = json.loads(call["function"]["arguments"])
+                            name = call["function"]["name"]
+                            if name == "create_task":
+                                task_input = TaskInput.model_validate(args)
+                                task_id = save_task(uid, task_input)
+                                summary = "Created " + task_input.title
+                            elif name in ("complete_task", "schedule_task"):
+                                task_id = args["id"]
+                                patch = TaskPatch(status="completed") if name == "complete_task" else TaskPatch(scheduled=args["scheduled"])
+                                update_task(task_id, patch, uid)
+                                summary = "Completed task" if name == "complete_task" else "Rescheduled task"
+                            else:
+                                raise ValueError("Unknown tool")
+                            outcome = {"ok": True, "id": task_id}
+                            actions.append({"tool": name, "id": task_id, "summary": summary})
+                        except (ValueError, KeyError, TypeError, HTTPException):
+                            outcome = {"ok": False, "error": "Invalid arguments or task not found"}
+                        messages.append({"role": "tool", "tool_call_id": call["id"], "content": json.dumps(outcome)})
+                    continue
+
+                reply = "".join(text_parts).strip()
+                if not reply and actions:
+                    reply = {"te-IN": "పనులు విజయవంతంగా సేవ్ అయ్యాయి.", "hi-IN": "कार्य सफलतापूर्वक सहेजे गए।"}.get(
+                        target_language, "Saved: " + "; ".join(action["summary"] for action in actions))
+                if not reply:
+                    raise HTTPException(502, "The agent returned an empty reply. Please retry.")
+                if target_language and target_language != "en-IN" and not matches_script(reply, target_language):
+                    translation_started = time.perf_counter()
+                    translated = client.chat.completions_v2(
+                        model="sarvam-105b", max_tokens=4096, reasoning_effort="low",
+                        messages=[{"role": "system", "content": "Translate the supplied reply faithfully. Return only the translation." + language_instruction(target_language)},
+                                  {"role": "user", "content": reply}])
+                    latency_ms += int((time.perf_counter() - translation_started) * 1000)
+                    usage = getattr(translated, "usage", None)
+                    input_tokens += usage_tokens(usage, "prompt_tokens", "input_tokens")
+                    output_tokens += usage_tokens(usage, "completion_tokens", "output_tokens")
+                    reply = (translated.choices[0].message.content or "").strip()
+                    if not matches_script(reply, target_language):
+                        raise HTTPException(502, "Could not produce a reply in the selected language. Check your tasks before retrying.")
+                    yield "data: " + json.dumps({"type": "replace", "text": reply}, ensure_ascii=False) + "\n\n"
+                usage_summary = record_model_usage(uid, selected_model, input_tokens, output_tokens, latency_ms)
+                yield "data: " + json.dumps({"type": "done", "reply": reply, "actions": actions,
+                                               "language": target_language or script_language(reply) or "en-IN",
+                                               "usage": usage_summary}, ensure_ascii=False) + "\n\n"
+                return
+            limit_reply = {"te-IN": "చర్యల పరిమితి చేరుకుంది. పనుల జాబితాను పరిశీలించండి.",
+                           "hi-IN": "कार्रवाई की सीमा पूरी हो गई। कार्य सूची देखें।"}.get(
+                target_language, "Agent reached its action limit. Review the task list.")
+            usage_summary = record_model_usage(uid, selected_model, input_tokens, output_tokens, latency_ms)
+            yield "data: " + json.dumps({"type": "done", "reply": limit_reply, "actions": actions,
+                                           "language": target_language or "en-IN", "usage": usage_summary}, ensure_ascii=False) + "\n\n"
+        except HTTPException as error:
+            yield "data: " + json.dumps({"type": "error", "message": error.detail}, ensure_ascii=False) + "\n\n"
+        except Exception:
+            log.exception("Token Factory streaming agent request failed")
+            yield "data: " + json.dumps({"type": "error", "message": "Agent stream failed. Refresh tasks before retrying."}) + "\n\n"
+
+    return StreamingResponse(stream_events(), media_type="text/event-stream", headers={
+        "Cache-Control": "no-cache, no-transform", "X-Accel-Buffering": "no",
+    })
 
 
 @app.post("/transcribe")
@@ -658,11 +901,26 @@ def start_dubbing(
             export_options=[output_type, "srt"], job_name=media_name, **options,
         )
         job_id = created.data.job_id
+        client.dubbing.upload(created.data.upload_url, temp_path)
+        try:
+            client.dubbing.start(job_id=job_id)
+        except ValidationError as exc:
+            # Current Dubbing responses can omit data.job_id even though the
+            # start request was accepted. Confirm the job is actually running
+            # before treating that SDK response-shape mismatch as success.
+            missing_start_job_id = any(
+                tuple(error.get("loc", ())) == ("data", "job_id")
+                and error.get("type") == "missing"
+                for error in exc.errors()
+            )
+            if not missing_start_job_id:
+                raise
+            started_status = client.dubbing.get_live_status(job_id=job_id).data.status
+            if started_status not in {"queued", "in_progress", "completed", "partial_failure"}:
+                raise RuntimeError("Sarvam did not confirm that the Dubbing job started.") from exc
         user_ref(uid).collection("dubbing_jobs").document(job_id).set({
             "created": now(), "filename": media_name, "target_language": target_language,
         })
-        client.dubbing.upload(created.data.upload_url, temp_path)
-        client.dubbing.start(job_id=job_id)
         return {"job_id": job_id, "status": "queued"}
     except HTTPException:
         raise
@@ -709,3 +967,9 @@ app.include_router(create_video_router(user, user_ref))
 
 from website_assistant import create_website_router
 app.include_router(create_website_router(user, user_ref, matches_script))
+
+from work_agents import create_work_router
+app.include_router(create_work_router(user, user_ref, tasks, agent, AgentInput, LANGUAGE_NAMES))
+
+from cowork_mcp import create_cowork_router
+app.include_router(create_cowork_router(user, firebase, user_ref, tasks, TaskInput, TaskPatch, save_task, update_task))

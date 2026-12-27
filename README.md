@@ -11,6 +11,10 @@ TaskPilot is a personal execution workspace for Sarvam AI Hackathon Resolution 0
 - React, TypeScript, Tailwind and responsive dashboard styling
 - FastAPI with Firebase Authentication and per-user Firestore data
 - Sarvam 105B tool calling to create, complete and reschedule tasks
+- Token Factory `/v2` model routing and usage accounting for supported chat models
+- Cowork-style Sarvam Managed Agent lead with five specialist teammates, persistent user sessions and plan approval before task creation
+- User-scoped reusable skills, semantic knowledge retrieval with EmbeddingGemma 2, persistent memory, recurring task schedules and downloadable plans
+- Authenticated TaskPilot MCP connector for Sarvam Cowork, with a one-time connector key, task tools and audit events
 - Saaras v4 transcription and Bulbul v4 Pro speech in English and 10 Indian languages
 - Task priorities, deadlines, steps, focus sessions, streaks and seven-day analytics
 - A scheduler that moves missed time slots and creates a daily in-app reminder after 9 AM in the user's timezone
@@ -21,7 +25,7 @@ All dashboard metrics come from stored user activity. A new account starts empty
 
 Python 3.11 or newer, Node.js 20 or newer, a Sarvam API key and a Firebase project are required. Sarvam requests may consume credits.
 
-In the Firebase console, enable Email/Password under Authentication and create a Firestore database. Register a web app and copy its configuration. Obtain a service account JSON for the backend using the Firebase console. Keep the JSON and Sarvam key out of Git. The backend accesses Firestore with the Admin SDK. Do not enable public database access.
+In the Firebase console, enable Email/Password under Authentication and create a Firestore database. Register a web app and copy its configuration. Obtain a service account JSON for the backend using the Firebase console. Keep the JSON and Sarvam key out of Git. The backend accesses Firestore with the Admin SDK. Do not enable public database access. TaskPilot's sign-in screen uses usernames and passwords; Firebase Email/Password remains enabled behind the scenes. Each signup appends `_` plus four random lowercase letters or digits to the chosen username and shows the full username to save for later sign-ins. Existing signed-in accounts can set a username in the workspace before their next sign-in.
 
 ## Local setup
 
@@ -34,7 +38,9 @@ python -m venv .venv
 Copy-Item .env.example .env
 ```
 
-Fill in `backend/.env` with `SARVAM_API_KEY`, `SARVAM_VOICE_AGENT_API_KEY`, `FIREBASE_PROJECT_ID`, and `FIREBASE_CREDENTIALS_JSON`. The two Sarvam keys are separate: use the standard API key for model APIs and the Voice Agents key from Voice Agents → Settings → API Key for live sessions. The service account JSON is one line. Alternatively, use Google Application Default Credentials with permission to access Firebase. If a root `.env` already contains `SARVAM_API_KEY`, the backend reads it as a fallback. Set `FRONTEND_ORIGIN=http://localhost:5173`.
+Fill in `backend/.env` with `SARVAM_API_KEY`, `SARVAM_MANAGED_AGENT_ID`, `SARVAM_VOICE_AGENT_API_KEY`, `FIREBASE_PROJECT_ID`, and `FIREBASE_CREDENTIALS_JSON`. The Managed Agents integration accepts `SARVAM_MANAGED_AGENTS_API_KEY` when it is a separate credential; otherwise it uses `SARVAM_API_KEY`. The Voice Agents key is separate: use the key from Voice Agents → Settings → API Key for live sessions. The service account JSON is one line. Alternatively, use Google Application Default Credentials with permission to access Firebase. Set `FRONTEND_ORIGIN=http://localhost:5173`.
+
+The TaskPilot Managed Agent lead and inline specialist definitions are provisioned by `python backend/provision_work_agent.py`. It creates or updates and deploys the real agent in your Sarvam account. Set the returned agent ID as `SARVAM_MANAGED_AGENT_ID`. Do not place any Sarvam key in Vite or another browser environment variable.
 
 ```powershell
 ./.venv/Scripts/python.exe -m uvicorn main:app --reload --port 8000
@@ -126,7 +132,9 @@ The recorded run is in `backend/bulbul-beta-report.json` in the repository.
 
 ### Render
 
-Create a web service from the repository using `render.yaml` or set the root directory to `backend`. Build with `pip install -r requirements.txt` and start with `uvicorn main:app --host 0.0.0.0 --port $PORT`. Set `SARVAM_API_KEY`, `SARVAM_VOICE_AGENT_API_KEY`, `FIREBASE_PROJECT_ID`, `FIREBASE_CREDENTIALS_JSON` and `FRONTEND_ORIGIN` in Render's environment settings. Use the deployed Vercel origin for the last value. The health endpoint is `/health`.
+Create a web service from the repository using `render.yaml` or set the root directory to `backend`. Build with `pip install -r requirements.txt` and start with `uvicorn main:app --host 0.0.0.0 --port $PORT`. Set `SARVAM_API_KEY`, `SARVAM_MANAGED_AGENT_ID`, `SARVAM_VOICE_AGENT_API_KEY`, `FIREBASE_PROJECT_ID`, `FIREBASE_CREDENTIALS_JSON` and `FRONTEND_ORIGIN` in Render's environment settings. Set `SARVAM_MANAGED_AGENTS_API_KEY` only when Managed Agents uses a separate key; otherwise it falls back to `SARVAM_API_KEY`. Use the deployed Vercel origin for `FRONTEND_ORIGIN`. The health endpoint is `/health`.
+
+To register the TaskPilot MCP connector in Sarvam Cowork, sign in to TaskPilot, open AI agent → Connect Sarvam Cowork, generate a connector key, and copy it when shown. In Cowork, add a remote MCP server at the deployed backend URL ending in `/mcp`, choose bearer authentication and paste that key. The connector can list, create, complete and reschedule tasks for the TaskPilot account that generated the key. Revoke it from TaskPilot if it is exposed. Cowork-created agents cannot be managed through the Managed Agents API; TaskPilot provisions its own separate Managed Agent team.
 
 The in-process scheduler runs every minute while the service is awake. Free instances can sleep, so reminders and rescheduling may be delayed until the service wakes. For reliable unattended scheduling, use an always-on instance or a separately scheduled worker. Reminders are stored in the app inbox and displayed when the app is open. Email and push delivery are not included.
 

@@ -9,6 +9,8 @@ services:
     envVars:
       - key: SARVAM_API_KEY
         sync: false
+      - key: SARVAM_MANAGED_AGENT_ID
+        value: 01MAS94PTKQYX460ASQ9VFKM4N
       - key: SARVAM_VOICE_AGENT_API_KEY
         sync: false
       - key: FIREBASE_PROJECT_ID

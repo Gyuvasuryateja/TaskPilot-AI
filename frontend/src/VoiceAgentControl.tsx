@@ -2,6 +2,23 @@ import { useEffect, useRef, useState } from 'react'
 import { AgentState, BrowserAudioInterface, ConversationAgent, InteractionType, type InteractionConfig, type ServerTranscriptMsg } from '@sarvam/voice-agents-sdk/browser'
 import { auth, voiceAgentProxyBase } from './api'
 
+type WakeResult = { transcript: string }
+type WakeRecognitionEvent = { resultIndex: number; results: ArrayLike<{ length: number; isFinal: boolean; [index: number]: WakeResult }> }
+type WakeRecognition = {
+  continuous: boolean
+  interimResults: boolean
+  lang: string
+  onresult: ((event: WakeRecognitionEvent) => void) | null
+  onerror: ((event: { error: string }) => void) | null
+  onend: (() => void) | null
+  start: () => void
+  stop: () => void
+}
+type WakeRecognitionWindow = Window & {
+  SpeechRecognition?: new () => WakeRecognition
+  webkitSpeechRecognition?: new () => WakeRecognition
+}
+
 const voiceApp = {
   orgId: '01a2a7e5-dd83-7367-8c42-d9c358224923',
   workspaceId: '01a2a7e5-dd88-7257-91ea-1bc1fc391f07',
@@ -23,17 +40,46 @@ export function VoiceAgentControl({ language }: { language: string }) {
   const [error, setError] = useState('')
   const [lines, setLines] = useState<Array<{ role: string; content: string }>>([])
   const [busy, setBusy] = useState(false)
+  const [wakeEnabled, setWakeEnabled] = useState(false)
+  const [wakeError, setWakeError] = useState('')
+  const wakeRef = useRef<WakeRecognition | null>(null)
+  const wakeArmed = useRef(false)
+
+  function stopWakeWord() {
+    wakeArmed.current = false
+    const recognizer = wakeRef.current
+    wakeRef.current = null
+    if (recognizer) { recognizer.onend = null; recognizer.stop() }
+    setWakeEnabled(false)
+  }
 
   useEffect(() => () => {
+    wakeArmed.current = false
+    const recognizer = wakeRef.current
+    wakeRef.current = null
+    if (recognizer) { recognizer.onend = null; recognizer.stop() }
     const agent = agentRef.current
     agentRef.current = null
     if (agent) void agent.stop().catch(() => undefined)
   }, [])
 
+  useEffect(() => {
+    const onVisibility = () => {
+      const recognizer = wakeRef.current
+      if (document.visibilityState === 'visible' && wakeArmed.current && recognizer) {
+        try { recognizer.start() } catch { /* Recognition may already be restarting. */ }
+      }
+    }
+    document.addEventListener('visibilitychange', onVisibility)
+    return () => document.removeEventListener('visibilitychange', onVisibility)
+  }, [])
+
   async function start() {
     if (busy || agentRef.current) return
+    stopWakeWord()
     setBusy(true)
     setError('')
+    setWakeError('')
     setLines([])
     try {
       const currentUser = auth?.currentUser
@@ -86,21 +132,103 @@ export function VoiceAgentControl({ language }: { language: string }) {
     finally { setState(AgentState.IDLE); setBusy(false) }
   }
 
+  async function enableWakeWord() {
+    if (busy || agentRef.current || wakeArmed.current) return
+    const browserWindow = window as WakeRecognitionWindow
+    const Recognition = browserWindow.SpeechRecognition || browserWindow.webkitSpeechRecognition
+    if (!Recognition) {
+      setWakeError('Wake-word listening is not supported by this browser. Use Start voice session instead.')
+      return
+    }
+    setBusy(true)
+    setWakeError('')
+    try {
+      const permissionStream = await navigator.mediaDevices.getUserMedia({ audio: true })
+      permissionStream.getTracks().forEach(track => track.stop())
+      const recognizer = new Recognition()
+      recognizer.continuous = true
+      recognizer.interimResults = true
+      recognizer.lang = language === 'en-IN' ? 'en-IN' : language
+      recognizer.onresult = event => {
+        const transcript = Array.from({ length: event.results.length - event.resultIndex }, (_, index) => {
+          const result = event.results[event.resultIndex + index]
+          return result?.[0]?.transcript || ''
+        }).join(' ').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()
+        if (!/\bhey\s+task\s*pilot\b/.test(transcript)) return
+        wakeArmed.current = false
+        recognizer.onend = () => {
+          wakeRef.current = null
+          setWakeEnabled(false)
+          setWakeError('Hey TaskPilot heard. Starting voice conversation…')
+          void start()
+        }
+        try { recognizer.stop() } catch { /* It may already have stopped. */ }
+      }
+      recognizer.onerror = event => {
+        if (event.error === 'not-allowed' || event.error === 'service-not-allowed') {
+          wakeArmed.current = false
+          setWakeEnabled(false)
+          setWakeError('Microphone or speech recognition permission was denied. Allow it in browser settings, then try again.')
+        } else if (event.error === 'network') {
+          wakeArmed.current = false
+          setWakeEnabled(false)
+          setWakeError('Wake-word recognition needs a network connection. Try again or start the voice session manually.')
+        }
+      }
+      recognizer.onend = () => {
+        if (!wakeArmed.current || document.visibilityState !== 'visible') return
+        window.setTimeout(() => {
+          if (!wakeArmed.current || document.visibilityState !== 'visible') return
+          try { recognizer.start() } catch { /* A recognizer can still be transitioning. */ }
+        }, 350)
+      }
+      wakeRef.current = recognizer
+      wakeArmed.current = true
+      recognizer.start()
+      setWakeEnabled(true)
+    } catch (cause) {
+      wakeArmed.current = false
+      const failedRecognizer = wakeRef.current
+      wakeRef.current = null
+      if (failedRecognizer) { failedRecognizer.onend = null; try { failedRecognizer.stop() } catch { /* Ignore an inactive recognizer. */ } }
+      setWakeEnabled(false)
+      const denied = cause instanceof DOMException && cause.name === 'NotAllowedError'
+      setWakeError(denied
+        ? 'Microphone permission was denied. Allow it in browser settings, then try again.'
+        : 'Could not enable wake-word listening. Check microphone access and try again.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
   const active = agentRef.current !== null
+  const status = wakeEnabled && !active ? 'Quietly listening for “Hey TaskPilot”' : stateLabel[state]
   return <section className="tp-voice-agent" aria-label="Sarvam live voice agent">
     <div className="tp-voice-agent-heading">
-      <span className={`tp-voice-agent-indicator ${active ? 'is-active' : ''}`} />
-      <div><h3>Live voice agent</h3><p>{stateLabel[state]}</p></div>
+      <span className={`tp-voice-agent-indicator ${active || wakeEnabled ? 'is-active' : ''}`} />
+      <div><h3>Live voice agent</h3><p>{status}</p></div>
     </div>
-    <p className="tp-voice-agent-copy">Talk naturally with your Sarvam agent. Your browser will ask for microphone access when you start.</p>
+    <p className="tp-voice-agent-copy">Enable wake listening, then say “Hey TaskPilot” to start. The voice agent stays quiet until you wake it.</p>
     {lines.length > 0 && <div className="tp-voice-agent-transcript" aria-live="polite">
       {lines.map((line, index) => <p key={`${index}-${line.role}`}><strong>{line.role === 'assistant' ? 'Agent' : 'You'}:</strong> {line.content}</p>)}
     </div>}
     {error && <p className="tp-voice-agent-error" role="alert">{error}</p>}
+    {wakeError && <p className={wakeError.startsWith('Hey TaskPilot heard') ? 'tp-voice-agent-status' : 'tp-voice-agent-error'} role="status">{wakeError}</p>}
+    {wakeEnabled && !active && <div className="tp-wake-status" role="status"><span className="tp-wake-dot" /> Quietly listening for “Hey TaskPilot”</div>}
     {active
       ? <button type="button" className="tp-voice-agent-button is-stop" disabled={busy} onClick={() => void stop()}>{busy ? 'Ending…' : 'End voice session'}</button>
-      : <button type="button" className="tp-voice-agent-button" disabled={busy} onClick={() => void start()}>{busy ? 'Connecting…' : 'Start live voice session'}</button>}
-    <small>Uses Sarvam Voice Agents. Internet and microphone access are required.</small>
+      : <div className="tp-voice-agent-actions">
+          <button type="button" className="tp-voice-agent-manual" disabled={busy} onClick={() => void start()}>{busy ? 'Connecting…' : 'Start voice session'}</button>
+        </div>}
+    <small>Wake listening stays on only while enabled and TaskPilot is open. Your browser may process wake-word audio online. Internet and microphone access are required.</small>
+    <div className="tp-wake-toggle-row">
+      <div><strong>Hey TaskPilot</strong><span>Wake phrase</span></div>
+      <button type="button" role="switch" aria-checked={wakeEnabled} aria-label={'Hey TaskPilot wake phrase ' + (wakeEnabled ? 'on' : 'off')}
+        className={'tp-wake-toggle ' + (wakeEnabled ? 'is-on' : '')} disabled={busy || active}
+        onClick={() => wakeEnabled ? stopWakeWord() : void enableWakeWord()}>
+        <span>{wakeEnabled ? 'ON' : 'OFF'}</span><i />
+      </button>
+    </div>
   </section>
 }
 

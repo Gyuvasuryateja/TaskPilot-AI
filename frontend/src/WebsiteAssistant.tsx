@@ -55,7 +55,7 @@ export function WebsiteAssistant({ language, speak, speaking, stopSpeaking }: {
     } finally { if (!cancelled.current) setBusy(false) }
   }
   return <>
-    <div className="heading"><div><div className="eyebrow">WEBSITE RESEARCH</div><h1>Website Assistant</h1>
+    <div className="heading"><div><div className="eyebrow">Website research</div><h1>Website Assistant</h1>
       <p>Understand what a public website offers and listen to the explanation.</p></div></div>
     <section className="panel website-panel website-config">
       <div className="website-title"><span><Globe size={21} /></span><div><h2>Analyze a website</h2>

@@ -238,11 +238,10 @@ export function FloatingBot({
   onStopSpeaking,
 }: FloatingBotProps) {
   const [open, setOpen] = useState(false)
-  const [tab, setTab] = useState<PanelTab>('chat')
+  const [tab, setTab] = useState<PanelTab>('voice')
   const [persona, setPersona] = useState<Persona>('playful')
   const [roam, setRoam] = useState(true)
   const [soundOn, setSoundOn] = useState(false)
-  const [hintText, setHintText] = useState<string | null>('Double-click me to flip-jump!')
   const [busy, setBusy] = useState(false)
   const [recording, setRecording] = useState(false)
   const [recordSeconds, setRecordSeconds] = useState(0)
@@ -324,17 +323,13 @@ export function FloatingBot({
           ? 'speaking'
           : 'idle'
 
-  function triggerSuperJump(message?: string, sound: 'hop' | 'done' = 'hop') {
+  function triggerSuperJump(sound: 'hop' | 'chime' | 'done' = 'hop') {
     setSuperJumping(false)
     requestAnimationFrame(() => {
       setSuperJumping(true)
       setCelebrating(true)
       setBurstKey(k => k + 1)
       playSynthHop(sound, soundOn)
-      if (message && !open) {
-        setHintText(message)
-        window.setTimeout(() => setHintText(current => (current === message ? null : current)), 3200)
-      }
       window.setTimeout(() => setSuperJumping(false), 780)
       window.setTimeout(() => setCelebrating(false), 1200)
     })
@@ -342,7 +337,7 @@ export function FloatingBot({
 
   useEffect(() => {
     if (mode === 'workspace' && pendingCount < prevPendingRef.current) {
-      triggerSuperJump('Nice! Task completed!', 'done')
+      triggerSuperJump('done')
     }
     prevPendingRef.current = pendingCount
   }, [pendingCount, mode]) // eslint-disable-line react-hooks/exhaustive-deps
@@ -407,7 +402,7 @@ export function FloatingBot({
       setSprintLeft(left)
       if (left === 0) {
         setSprintRunning(false)
-        triggerSuperJump('Sprint complete! Great focus!', 'chime' as 'done')
+        triggerSuperJump('chime')
         if (onLogFocus) void onLogFocus(sprintTotal).catch(() => {})
       }
     }, 250)
@@ -459,7 +454,6 @@ export function FloatingBot({
 
   useEffect(() => {
     if (open) {
-      setHintText(null)
       if (tab === 'chat') window.setTimeout(() => inputRef.current?.focus(), 60)
     }
   }, [open, tab])
@@ -524,7 +518,7 @@ export function FloatingBot({
       if (clickTimerRef.current) {
         window.clearTimeout(clickTimerRef.current)
         clickTimerRef.current = null
-        triggerSuperJump('Wheee! Flip-jump!')
+        triggerSuperJump()
         return
       }
       clickTimerRef.current = window.setTimeout(() => {
@@ -646,7 +640,7 @@ export function FloatingBot({
       await onCreateTask({ title, priority: taskPriority })
       setTaskTitle('')
       setTaskFeedback({ text: `Added "${title}" (${taskPriority} priority).` })
-      triggerSuperJump('Task saved!', 'done')
+      triggerSuperJump('done')
     } catch (err) {
       setTaskFeedback({ text: err instanceof Error ? err.message : 'Could not save task.', error: true })
     } finally {
@@ -763,11 +757,6 @@ export function FloatingBot({
       ? 'origin-tr'
       : 'origin-tl'
 
-  const hintStyle: React.CSSProperties = {
-    top: clamp(pos.y + 16, 12, vh - 56),
-    ...(onRight ? { right: Math.max(12, vw - pos.x + 12) } : { left: Math.max(12, pos.x + rigW + 12) }),
-  }
-
   const rigClasses = [
     'tp-bot-rig',
     open ? 'is-open' : 'is-idle-hop',
@@ -782,26 +771,6 @@ export function FloatingBot({
 
   return (
     <div className="tp-bot-root">
-      {!open && hintText && !isDragging && (
-        <div className="tp-bot-hint" style={hintStyle} role="status">
-          <button
-            type="button"
-            onClick={() => setOpen(true)}
-            style={{ padding: 0, color: 'inherit', fontSize: 'inherit', fontWeight: 500 }}
-          >
-            {hintText}
-          </button>
-          <button
-            type="button"
-            className="tp-bot-hint-dismiss"
-            aria-label="Dismiss tip"
-            onClick={() => setHintText(null)}
-          >
-            <X size={13} />
-          </button>
-        </div>
-      )}
-
       {open && (
         <section
           className={`tp-bot-panel ${originClass}`}
@@ -866,6 +835,9 @@ export function FloatingBot({
           </header>
 
           <nav className="tp-bot-tabs" aria-label="Bot tools">
+            <button type="button" className={tab === 'voice' ? 'is-active tp-bot-voice-tab' : 'tp-bot-voice-tab'} onClick={() => setTab('voice')}>
+              Voice
+            </button>
             <button type="button" className={tab === 'chat' ? 'is-active' : ''} onClick={() => setTab('chat')}>
               Chat
             </button>
@@ -875,12 +847,13 @@ export function FloatingBot({
             <button type="button" className={tab === 'timer' ? 'is-active' : ''} onClick={() => setTab('timer')}>
               {sprintRunning ? sprintLabel : 'Timer'}
             </button>
-            {mode === 'workspace' && <button type="button" className={tab === 'voice' ? 'is-active' : ''} onClick={() => setTab('voice')}>
-              Voice
-            </button>}
           </nav>
 
           {tab === 'voice' && mode === 'workspace' && <VoiceAgentControl language={language} />}
+          {tab === 'voice' && mode === 'guest' && <div className="tp-voice-guest">
+            <strong>Talk to TaskPilot</strong><p>Sign in or create an account to start a live voice conversation.</p>
+            <button type="button" onClick={() => { onOpenWorkspace?.('AI agent'); setOpen(false) }}>Sign in to use voice</button>
+          </div>}
 
           {tab === 'chat' && (
             <>

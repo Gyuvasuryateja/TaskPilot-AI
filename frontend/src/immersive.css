@@ -1,7 +1,7 @@
 /* Shared visual system. Decorative layers never cover workspace controls. */
 :root{
-  --void:#080c18;--surface:#141a2b;--glass:rgba(24,31,50,.78);
-  --line:rgba(167,180,232,.18);--muted:#a8b2ca;--ink:#f3f5ff;
+  --void:var(--bg-canvas);--surface:var(--bg-surface);--glass:var(--bg-topbar);
+  --line:var(--border);--muted:var(--ink-muted);
   --violet:#a894ff;--cyan:#71d9f5;--focus:#b7a7ff;
 }
 html{scroll-behavior:smooth}
@@ -260,3 +260,7 @@ body::after{
 @media(forced-colors:active),print{
   #root::after{display:none}
 }
+
+.immersive-visual{position:relative;width:100%;height:100%;min-height:220px;overflow:hidden;border-radius:inherit}
+.scene-layer,.orb-canvas,.scene-fallback{position:absolute;inset:0}
+.scene-fallback{display:grid;place-items:center;background:linear-gradient(135deg,var(--accent-soft),var(--teal-soft),var(--amber-soft))}
