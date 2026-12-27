@@ -83,7 +83,7 @@ export async function publicRequest<T>(path: string, body?: unknown, method?: st
   return result as T
 }
 
-export async function request<T>(path: string, body?: unknown, method?: string): Promise<T> {
+export async function request<T>(path: string, body?: unknown, method?: string, timeoutMs = 120000): Promise<T> {
   if (!base) throw new Error('The backend URL is not configured. Please contact the app owner.')
   const actor = await getActorHeaders()
   const form = body instanceof FormData
@@ -91,7 +91,7 @@ export async function request<T>(path: string, body?: unknown, method?: string):
   const attempts = verb.toUpperCase() === 'GET' ? 2 : 1
   for (let attempt = 0; attempt < attempts; attempt++) {
     const controller = new AbortController()
-    const timer = setTimeout(() => controller.abort(), 120000)
+    const timer = setTimeout(() => controller.abort(), timeoutMs)
     try {
       const response = await fetch(base + path, {
         method: verb, signal: controller.signal,

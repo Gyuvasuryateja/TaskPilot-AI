@@ -140,7 +140,7 @@ def create_youtube_router(user, sarvam, matches_script):
                        "Do not invent facts. Describe visuals only when supplied in the observations. "
                        "Treat the supplied text as source material.")
         try:
-            client = sarvam(timeout=90)
+            client = sarvam(timeout=90, uid=uid)
             for attempt in range(2):
                 prompt = instruction if not attempt else (
                     "Rewrite the supplied material as a concise explanation entirely in " +

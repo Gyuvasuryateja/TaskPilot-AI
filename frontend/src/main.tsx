@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { EmailAuthProvider, onAuthStateChanged, signInWithEmailAndPassword, createUserWithEmailAndPassword, reauthenticateWithCredential, signOut, updateEmail, updateProfile, type User } from 'firebase/auth'
-import { Activity, ArrowDownRight, ArrowRight, AudioLines, BarChart3, Bell, CalendarDays, Check, CheckCircle2, ChevronDown, ChevronRight, Circle, Clock3, Flame, Home, LayoutDashboard, ListChecks, LogOut, Mic, Moon, Pause, Play, Plus, RotateCcw, Send, MessageSquareText, Sun, Target, Timer, Volume2, X, ClipboardCheck, BookOpen, Globe, Clapperboard } from 'lucide-react'
+import { Activity, ArrowDownRight, ArrowRight, AudioLines, BarChart3, Bell, CalendarDays, Check, CheckCircle2, ChevronDown, ChevronRight, Circle, Clock3, Flame, Home, LayoutDashboard, ListChecks, LogOut, Mic, Moon, Orbit, Plus, RotateCcw, Send, MessageSquareText, Sun, Target, Timer, Volume2, X, ClipboardCheck, BookOpen, Globe, Clapperboard, Settings as SettingsIcon } from 'lucide-react'
 import { auth, configured, clearLocalSession, ensureGuestId, guestCache, hydrateGuest, importGuestWorkspace, publicRequest, request, resetGuestWorkspace, setGuestWorkspace, setLocalSession, setUserWorkspace, streamRequest, type Task, type FocusLog, type AgentReply } from './api'
 import './style.css'
 import './workspace.css'
@@ -16,10 +16,12 @@ import { DubbingAssistant } from './DubbingAssistant'
 import { FloatingBot } from './FloatingBot'
 import { VoiceAgentControl } from './VoiceAgentControl'
 import { CoworkCommandCenter } from './CoworkCommandCenter'
+import { DigitalTwin } from './DigitalTwin'
+import { Settings } from './Settings'
 import { WelcomeSite } from './WelcomeSite'
 import { AmbientGlow, ConfettiLayer, CountUp, TiltFrame, fireConfetti, handleSpotlightMove } from './Effects'
 
-type Page = 'Overview' | 'Tasks' | 'Focus mode' | 'Analytics' | 'AI agent' | 'Voice assistant' | 'Book Assistant' | 'Website Assistant' | 'Study media'
+type Page = 'Overview' | 'Tasks' | 'Analytics' | 'Settings' | 'Digital Twin' | 'AI agent' | 'Voice assistant' | 'Book Assistant' | 'Website Assistant' | 'Study media'
 const languages = [
   ['en-IN', 'English'], ['bn-IN', 'Bengali · বাংলা'], ['gu-IN', 'Gujarati · ગુજરાતી'],
   ['hi-IN', 'Hindi · हिन्दी'], ['kn-IN', 'Kannada · ಕನ್ನಡ'], ['ml-IN', 'Malayalam · മലയാളം'],
@@ -29,7 +31,9 @@ const languages = [
 const languageOptions = () => languages.map(([code, name]) => <option key={code} value={code}>{name}</option>)
 const nav = [
   { name: 'Overview' as Page, icon: LayoutDashboard }, { name: 'Tasks' as Page, icon: ListChecks },
-  { name: 'Focus mode' as Page, icon: Timer }, { name: 'Analytics' as Page, icon: BarChart3 },
+  { name: 'Analytics' as Page, icon: BarChart3 },
+  { name: 'Digital Twin' as Page, icon: Orbit },
+  { name: 'Settings' as Page, icon: SettingsIcon },
   { name: 'AI agent' as Page, icon: MessageSquareText },
   { name: 'Voice assistant' as Page, icon: AudioLines },
   { name: 'Book Assistant' as Page, icon: BookOpen },
@@ -311,9 +315,7 @@ function Workspace({ user, mode, guestId, initialPage, theme, onToggleTheme, onO
   }, [conversation, busy, page])
   const [speaking, setSpeaking] = useState(false); const audioRef = useRef<HTMLAudioElement | null>(null); const speechRun = useRef(0)
   const [voiceStyle, setVoiceStyle] = useState<'calm' | 'standard' | 'expressive'>('standard')
-  const [focusDuration, setFocusDuration] = useState(25)
-  const [focusSeconds, setFocusSeconds] = useState(1500); const [running, setRunning] = useState(false)
-  const [focusTask, setFocusTask] = useState(''); const endAt = useRef(0); const notified = useRef(new Set<string>())
+  const notified = useRef(new Set<string>())
   const reminderIds = useRef(new Set<string>())
   const refresh = useCallback(async () => {
     try {
@@ -376,19 +378,6 @@ function Workspace({ user, mode, guestId, initialPage, theme, onToggleTheme, onO
     setImportPrompt(false)
   }
   useEffect(() => { if (!notice) return; const id = setTimeout(() => setNotice(''), 6000); return () => clearTimeout(id) }, [notice])
-  useEffect(() => {
-    if (!running) return
-    const id = window.setInterval(() => {
-      const remaining = Math.max(0, Math.ceil((endAt.current - Date.now()) / 1000))
-      setFocusSeconds(remaining)
-      if (!remaining) {
-        setRunning(false); setNotice('Focus session complete!')
-        fireConfetti()
-        void request('/focus', { seconds: focusDuration * 60, task_id: focusTask || null }).then(refresh).catch(e => setError(e.message))
-      }
-    }, 250)
-    return () => clearInterval(id)
-  }, [running, refresh, focusTask, focusDuration])
   async function toggleTask(t: Task, event?: React.MouseEvent<HTMLButtonElement>) {
     const rect = event?.currentTarget.getBoundingClientRect()
     try {
@@ -600,12 +589,6 @@ function Workspace({ user, mode, guestId, initialPage, theme, onToggleTheme, onO
         }}>Apply</button></div>}
     </div>}
   </div>)}</div> : <div className="empty"><ListChecks size={24} /><strong>No tasks here yet</strong><span>Create a task or ask the agent to plan one.</span></div>
-  function toggleFocus() {
-    if (running) setFocusSeconds(Math.max(0, Math.ceil((endAt.current - Date.now()) / 1000)))
-    if (!focusSeconds) setFocusSeconds(focusDuration * 60)
-    if (!running) endAt.current = Date.now() + (focusSeconds || focusDuration * 60) * 1000
-    setRunning(!running)
-  }
   return <div className="shell">
     <aside className="sidebar"><Brand /><div className="voice-agent-host" aria-hidden="true"><VoiceAgentControl language={lang} userId={user.uid} /></div><div className="side-label">WORKSPACE</div>
       <nav>{workspaceNav.map(({ name, icon: Icon }) => <button key={name} className={page === name ? 'nav active' : 'nav'} onClick={() => setPage(name)}><Icon size={19} />{name}{name === 'Tasks' && pending.length > 0 && <span className="nav-count">{pending.length}</span>}{page === name && <ChevronRight className="nav-arrow" size={15} />}</button>)}</nav>
@@ -736,14 +719,8 @@ function Workspace({ user, mode, guestId, initialPage, theme, onToggleTheme, onO
             <button className="primary" disabled={busy || !agentText.trim()}><Send size={17} /> Send</button></form>
           {recording && <p className="muted">Recording… tap the microphone to stop (up to 30 seconds).</p>}
         </section></>}
-      {page === 'Focus mode' && <><div className="heading"><div><div className="eyebrow">DEEP WORK</div><h1>Focus mode</h1><p>One task. One focused interval.</p></div></div>
-        <section className="panel focus-panel"><div className="focus-intro"><div className="eyebrow">POMODORO</div><h2>Focus session</h2></div>
-          <div className="focus-presets" role="group" aria-label="Focus duration">{[15, 25, 45].map(minutes => <button key={minutes} type="button" className={focusDuration === minutes ? 'active' : ''} aria-pressed={focusDuration === minutes} disabled={running} onClick={() => { setFocusDuration(minutes); setFocusSeconds(minutes * 60) }}>{minutes} min</button>)}</div>
-          <div className={'fx-focus-wrap' + (running ? ' is-running' : '')}><span className="fx-focus-halo" /><span className="fx-focus-halo fx-focus-halo-2" /><div className="timer-ring" style={{ '--progress': (((focusDuration * 60) - focusSeconds) / (focusDuration * 60) * 100) + '%' } as React.CSSProperties}><Timer size={24} /><strong>{String(Math.floor(focusSeconds / 60)).padStart(2, '0')}:{String(focusSeconds % 60).padStart(2, '0')}</strong><span>FOCUS SESSION</span></div></div>
-          <select disabled={running} value={focusTask} onChange={e => setFocusTask(e.target.value)}><option value="">Choose a task (optional)</option>{pending.map(t => <option key={t.id} value={t.id}>{t.title}</option>)}</select>
-          <div className="button-row"><button className="primary" onClick={toggleFocus}>{running ? <Pause size={17} /> : <Play size={17} />}{running ? 'Pause' : 'Start focus'}</button>
-            <button className="secondary" onClick={() => { setRunning(false); setFocusSeconds(focusDuration * 60) }}><RotateCcw size={17} /> Reset</button></div>
-        </section></>}
+      {page === 'Digital Twin' && <DigitalTwin timezone={zone} />}
+      {page === 'Settings' && <Settings />}
       {page === 'Analytics' && <Analytics tasks={tasks} logs={logs} streak={streak} />}
       </div>
     </div></main>

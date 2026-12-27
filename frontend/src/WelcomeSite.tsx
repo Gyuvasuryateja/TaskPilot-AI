@@ -2,12 +2,12 @@ import React, { useState } from 'react'
 import {
   Activity, ArrowRight, ArrowUp, AudioLines, BarChart3, BookOpen, Check, ChevronDown,
   Clapperboard, ClipboardCheck, Globe, LayoutDashboard, ListChecks, Menu,
-  MessageSquareText, Mic, Moon, Sun, Target, Timer, Volume2, X,
+  MessageSquareText, Mic, Moon, Orbit, Sun, Target, Timer, Volume2, X, Download,
 } from 'lucide-react'
 import { ScrollProgress, TiltFrame, handleSpotlightMove, useScrollReveals } from './Effects'
 import './welcome-site.css'
 
-export type WelcomePageTarget = 'Overview' | 'Tasks' | 'Focus mode' | 'Analytics' | 'AI agent' | 'Book Assistant' | 'Website Assistant' | 'Study media'
+export type WelcomePageTarget = 'Overview' | 'Tasks' | 'Analytics' | 'Digital Twin' | 'AI agent' | 'Book Assistant' | 'Website Assistant' | 'Study media'
 type PreviewKey = 'voice' | 'tasks' | 'study'
 const LANGUAGES = ['English', 'हिन्दी', 'తెలుగు', 'தமிழ்', 'বাংলা', 'ಕನ್ನಡ', 'മലയാളം', 'मराठी', 'ગુજરાતી', 'ਪੰਜਾਬੀ', 'ଓଡ଼ିଆ']
 const SARVAM_CAPABILITIES = [
@@ -26,7 +26,7 @@ const FAQ_ITEMS = [
   { q: 'Which languages does TaskPilot AI support?', a: 'You can speak, type, translate and listen in English plus 10 Indian languages: Bengali, Gujarati, Hindi, Kannada, Malayalam, Marathi, Odia, Punjabi, Tamil and Telugu.' },
   { q: 'Do I need an account to try TaskPilot?', a: 'No. Choose Try as guest to open a private workspace saved in this browser. Sign in or create an account when you want a persistent account workspace; guest tasks stay separate unless you choose Import.' },
   { q: 'Where are my guest tasks saved?', a: 'Guest tasks and focus sessions are saved in this browser and an isolated temporary server workspace. They are never added to an account automatically. Use Reset data to clear the guest workspace.' },
-  { q: 'How does the floating jumping bot help inside the workspace?', a: 'You can drag the bot anywhere on screen—corners, edges or open space. Click it to chat with the AI agent, capture a quick task, run a 5–25 minute mini focus sprint with a progress ring, or double-click for a celebratory flip-jump.' },
+  { q: 'How does the floating jumping bot help inside the workspace?', a: 'You can drag the bot anywhere on screen—corners, edges or open space. Click it to chat with the AI agent, capture a quick task, run a 5–25 minute timer sprint with a progress ring, or double-click for a celebratory flip-jump.' },
   { q: 'Can I import any PDF or website?', a: 'Book Assistant supports text-based PDFs up to 10 MB and public Project Gutenberg pages you have rights to use. Website Assistant reads public web pages; login-only or blocked sites are excluded.' },
   { q: 'Is Study media dubbing free to run?', a: 'Lecture dubbing calls Sarvam Content Studio credits when configured on the backend. TaskPilot displays a clear usage notice and requires your confirmation before any billable job starts.' },
 ]
@@ -72,11 +72,11 @@ export function WelcomeSite({ onOpen, onSignIn, theme, onToggleTheme }: { onOpen
             <div className="site-hero-copy">
               <div className="eyebrow">Personal execution workspace</div>
               <h1>Plan, focus, and learn in <span>your own language.</span></h1>
-              <p>Turn spoken or typed goals into realistic daily plans, work through calm timed focus sprints, and listen to books or websites explained in English and 10 Indian languages.</p>
+              <p>Turn spoken or typed goals into realistic plans, compare workload scenarios, and listen to books or websites explained in English and 10 Indian languages.</p>
               <div className="site-hero-actions">
                 <button className="primary" onClick={() => onOpen('AI agent')}>Try as guest <ArrowRight size={16} /></button>
                 <button className="secondary" onClick={() => onSignIn('AI agent')}>Sign in</button>
-                <a className="secondary" href="#how-to-use">See how to use</a>
+                <a className="secondary" href="#how-to-use">See how to use</a><a className="secondary" href="https://github.com/Gyuvasuryateja/TaskPilot-AI/releases/latest/download/TaskPilot-Android.apk" rel="noopener noreferrer"><Download size={15} /> Android APK</a>
               </div>
             </div>
             <TiltFrame className="site-hero-visual"><HeroGraphic src="/images/hero-studio.jpg" alt="Warm illustrated studio desk with a planning journal, lamp and plants" /></TiltFrame>
@@ -104,7 +104,7 @@ export function WelcomeSite({ onOpen, onSignIn, theme, onToggleTheme }: { onOpen
           <div className="site-bento">
             <button className="site-bento-card wide fx-spotlight fx-reveal" data-reveal onPointerMove={handleSpotlightMove} onClick={() => onOpen('AI agent')}><span className="site-bento-icon"><MessageSquareText size={20} /></span><h3>AI execution agent</h3><p>Type or speak a goal naturally. TaskPilot breaks complex plans into realistic tasks, suggests priorities with Sarvam Prism, translates notes, imports PDF text and reads replies aloud.</p><span className="site-bento-link">Open AI agent <ArrowRight size={14} /></span></button>
             <button className="site-bento-card tone-teal fx-spotlight fx-reveal" data-reveal style={{ '--reveal-delay': '60ms' } as React.CSSProperties} onPointerMove={handleSpotlightMove} onClick={() => onOpen('Tasks')}><span className="site-bento-icon"><ListChecks size={20} /></span><h3>Task manager</h3><p>Organize deadlines, step checklists and priorities with fast search and instant status filters.</p><span className="site-bento-link">Open Tasks <ArrowRight size={14} /></span></button>
-            <button className="site-bento-card tone-amber fx-spotlight fx-reveal" data-reveal onPointerMove={handleSpotlightMove} onClick={() => onOpen('Focus mode')}><span className="site-bento-icon"><Timer size={20} /></span><h3>Focus mode</h3><p>Pick a 15, 25 or 45-minute sprint paired with one task and a calm breathing timer ring.</p><span className="site-bento-link">Start a sprint <ArrowRight size={14} /></span></button>
+            <button className="site-bento-card tone-amber fx-spotlight fx-reveal" data-reveal onPointerMove={handleSpotlightMove} onClick={() => onOpen('Digital Twin')}><span className="site-bento-icon"><Orbit size={20} /></span><h3>Digital Twin</h3><p>Compare workload scenarios, spot deadline conflicts, and review schedule recommendations before applying them.</p><span className="site-bento-link">Explore scenarios <ArrowRight size={14} /></span></button>
             <button className="site-bento-card wide tone-teal fx-spotlight fx-reveal" data-reveal style={{ '--reveal-delay': '60ms' } as React.CSSProperties} onPointerMove={handleSpotlightMove} onClick={() => onOpen('Book Assistant')}><span className="site-bento-icon"><BookOpen size={20} /></span><h3>Book & Website Assistants</h3><p>Bring in public books, permitted text PDFs or public website links. Get clear explanations in your chosen language and listen hands-free at your own pace.</p><span className="site-bento-link">Open reader tools <ArrowRight size={14} /></span></button>
             <button className="site-bento-card tone-rose fx-spotlight fx-reveal" data-reveal onPointerMove={handleSpotlightMove} onClick={() => onOpen('Study media')}><span className="site-bento-icon"><Clapperboard size={20} /></span><h3>Study media localizer</h3><p>Upload lectures you have rights to use and produce dubbed Indian-language audio plus subtitles.</p><span className="site-bento-link">Localize media <ArrowRight size={14} /></span></button>
             <button className="site-bento-card tone-amber fx-spotlight fx-reveal" data-reveal style={{ '--reveal-delay': '50ms' } as React.CSSProperties} onPointerMove={handleSpotlightMove} onClick={() => onOpen('Overview')}><span className="site-bento-icon"><LayoutDashboard size={20} /></span><h3>Daily overview</h3><p>Greet your day with upcoming work, today’s schedule, active streaks and total focus minutes.</p><span className="site-bento-link">View overview <ArrowRight size={14} /></span></button>
@@ -115,7 +115,7 @@ export function WelcomeSite({ onOpen, onSignIn, theme, onToggleTheme }: { onOpen
           <div className="site-section-head fx-reveal" data-reveal><div className="eyebrow">Who it’s for</div><h2 id="cases-title">Designed for real, everyday routines</h2><p>Whether you are studying for exams, planning solo projects or switching between languages every day, TaskPilot stays clear and practical.</p></div>
           <div className="site-cases">
             <article className="site-case fx-reveal" data-reveal><span className="site-case-kicker">01 · Students & learners</span><h3>Study complex material in the language you think in</h3><p>Break exam prep into daily milestones, summarize PDFs or public books section by section, and listen to spoken explanations while taking notes.</p></article>
-            <article className="site-case fx-reveal" data-reveal style={{ '--reveal-delay': '70ms' } as React.CSSProperties}><span className="site-case-kicker">02 · Builders & professionals</span><h3>Turn scattered thoughts into one clear queue</h3><p>Capture tasks quickly through voice or the floating companion bot, triage priorities before your day starts, and protect deep-work blocks with Focus mode.</p></article>
+            <article className="site-case fx-reveal" data-reveal style={{ '--reveal-delay': '70ms' } as React.CSSProperties}><span className="site-case-kicker">02 · Builders & professionals</span><h3>Turn scattered thoughts into one clear queue</h3><p>Capture tasks quickly through voice or the floating companion bot, triage priorities before your day starts, and compare workload changes in Digital Twin.</p></article>
             <article className="site-case fx-reveal" data-reveal style={{ '--reveal-delay': '140ms' } as React.CSSProperties}><span className="site-case-kicker">03 · Multilingual creators</span><h3>Research, translate and localize study clips</h3><p>Check public webpages with instant summaries, translate short copy with Mayura or Sarvam Translate, and dub lecture recordings with ready-to-share subtitles.</p></article>
           </div>
         </div></section>
@@ -127,7 +127,7 @@ export function WelcomeSite({ onOpen, onSignIn, theme, onToggleTheme }: { onOpen
                 ['01', 'Open a guest workspace or sign in', 'Choose Try as guest to begin immediately with tasks saved in this browser, or sign in/create an account for a persistent personal workspace. Guest data stays separate unless you choose to import it. Pick English or one of 10 Indian languages from the workspace Language menu.'],
                 ['02', 'Create tasks manually or ask the AI agent', 'Click New task to add a title, priority and schedule yourself—or open AI agent, type or speak your goal, and let Sarvam 105B build a structured list of tasks and actionable steps for you.'],
                 ['03', 'Triage, filter and check off your steps', 'Inside Tasks, search by keyword, switch between All, Pending and Completed, and expand step checklists. Select Prism triage on any pending task to see a suggested priority and apply it in one click.'],
-                ['04', 'Work in focused sprints and track momentum', 'Open Focus mode, pick 15, 25 or 45 minutes, optionally attach a task and press Start focus. Completed sessions and finished tasks automatically feed your streak and 7-day chart in Analytics.'],
+                ['04', 'Compare your workload before changing plans', 'Open Digital Twin, describe a schedule scenario and review deadline conflicts and expected workload. Apply only the recommendation you approve.'],
                 ['05', 'Read books, summarize sites and localize media', 'Use Book Assistant for permitted PDFs and public Gutenberg links, Website Assistant for public URLs, and Study media to generate dubbed audio and .srt subtitles in an Indian language.'],
               ].map(([num, title, desc], idx) => <article className="site-usage-step fx-reveal" data-reveal style={{ '--reveal-delay': idx * 55 + 'ms' } as React.CSSProperties} key={num}><span className="site-usage-num">{num}</span><div><h3>{title}</h3><p>{desc}</p></div></article>)}
             </div>
@@ -152,7 +152,7 @@ export function WelcomeSite({ onOpen, onSignIn, theme, onToggleTheme }: { onOpen
         </div></section>
         <section className="site-section"><div className="site-container">
           <div className="site-cta-band fx-spotlight fx-reveal" data-reveal onPointerMove={handleSpotlightMove}>
-            <div><h2>Ready to turn today’s plans into progress?</h2><p>Open your workspace to capture your first task, start a focus sprint or explore the multilingual assistants.</p></div>
+            <div><h2>Ready to turn today’s plans into progress?</h2><p>Open your workspace to capture a task, compare a workload scenario or explore the multilingual assistants.</p></div>
             <div className="site-cta-actions"><button className="primary" onClick={() => onOpen('Overview')}>Try as guest <ArrowRight size={16} /></button><button className="secondary" onClick={() => onSignIn('Overview')}>Sign in</button></div>
           </div>
         </div></section>
@@ -165,7 +165,7 @@ export function WelcomeSite({ onOpen, onSignIn, theme, onToggleTheme }: { onOpen
             <button className="text-btn" onClick={onToggleTheme}>{theme === 'light' ? <Moon size={15} /> : <Sun size={15} />}{theme === 'light' ? 'Switch to dark mode' : 'Switch to light mode'}</button>
           </div>
           <div className="site-footer-col"><h4>Workspace</h4><ul>
-            <li><button onClick={() => onOpen('Overview')}>Overview</button></li><li><button onClick={() => onOpen('Tasks')}>Tasks</button></li><li><button onClick={() => onOpen('Focus mode')}>Focus mode</button></li><li><button onClick={() => onOpen('Analytics')}>Analytics</button></li>
+            <li><button onClick={() => onOpen('Overview')}>Overview</button></li><li><button onClick={() => onOpen('Tasks')}>Tasks</button></li><li><button onClick={() => onOpen('Digital Twin')}>Digital Twin</button></li><li><button onClick={() => onOpen('Analytics')}>Analytics</button></li>
           </ul></div>
           <div className="site-footer-col"><h4>Assistants</h4><ul>
             <li><button onClick={() => onOpen('AI agent')}>AI agent</button></li><li><button onClick={() => onOpen('Book Assistant')}>Book Assistant</button></li><li><button onClick={() => onOpen('Website Assistant')}>Website Assistant</button></li><li><button onClick={() => onOpen('Study media')}>Study media</button></li>

@@ -9,9 +9,11 @@ TaskPilot is a personal execution workspace for Sarvam AI Hackathon Resolution 0
 ## Features
 
 - React, TypeScript, Tailwind and responsive dashboard styling
+- Account Settings for encrypted, user-scoped Sarvam BYOK, with an explicit EmbeddingGemma 2 key check
 - FastAPI with Firebase Authentication and per-user Firestore data
 - Sarvam 105B tool calling to create, complete and reschedule tasks
 - Token Factory `/v2` model routing and usage accounting for supported chat models
+- Digital Twin workload simulations that retrieve the user's real task/focus history, compare a proposed schedule, and wait for explicit approval before applying task date changes
 - Cowork-style Sarvam Managed Agent lead with five specialist teammates, persistent user sessions and plan approval before task creation
 - User-scoped reusable skills, semantic knowledge retrieval with EmbeddingGemma 2, persistent memory, recurring task schedules and downloadable plans
 - Authenticated TaskPilot MCP connector for Sarvam Cowork, with a one-time connector key, task tools and audit events
@@ -37,6 +39,8 @@ All dashboard metrics come from stored user activity. A new account starts empty
 | Content Studio | Dubs user-provided study media into a selected target language. |
 | Managed Agents | Runs TaskPilot's persistent lead agent and specialist delegation workflow. |
 
+Digital Twin uses Sarvam 105B for the scenario analysis, Token Factory EmbeddingGemma 2 to retrieve similar user history, Sarvam Prism to score the plan choices, and the configured Managed Agent team for an independent workload review. Twin records are stored under the current user's existing workspace document. Simulations do not update tasks. On explicit apply, the selected weekly hours become the user's Twin baseline and validated deadline/schedule changes are written to pending tasks.
+
 TaskPilot also exposes an optional authenticated MCP connector for Sarvam Cowork. It lets a user-configured Cowork session call TaskPilot task tools; it is not a direct Sarvam model API call and only becomes active after the connector is configured in Cowork.
 
 ## Prerequisites
@@ -56,7 +60,7 @@ python -m venv .venv
 Copy-Item .env.example .env
 ```
 
-Fill in `backend/.env` with `SARVAM_API_KEY`, `SARVAM_MANAGED_AGENT_ID`, and `SARVAM_VOICE_AGENT_API_KEY`. Add `FIREBASE_PROJECT_ID` and `FIREBASE_CREDENTIALS_JSON` only when using Firebase accounts. The Managed Agents integration accepts `SARVAM_MANAGED_AGENTS_API_KEY` when it is a separate credential; otherwise it uses `SARVAM_API_KEY`. The Voice Agents key is separate: use the key from Voice Agents → Settings → API Key for live sessions. The service account JSON is one line. Alternatively, use Google Application Default Credentials with permission to access Firebase. Set `FRONTEND_ORIGIN=http://localhost:5173,http://localhost:5174` for local development. `TASKPILOT_LOCAL_DB_PATH` optionally selects the SQLite file used by local accounts.
+Fill in `backend/.env` with `SARVAM_API_KEY`, `SARVAM_MANAGED_AGENT_ID`, and `SARVAM_VOICE_AGENT_API_KEY`. `TASKPILOT_SECRET_ENCRYPTION_KEY` must be generated once and preserved across restarts and deployments because account keys are encrypted with it. Never commit this value. Add `FIREBASE_PROJECT_ID` and `FIREBASE_CREDENTIALS_JSON` only when using Firebase accounts. The Managed Agents integration accepts `SARVAM_MANAGED_AGENTS_API_KEY` when it is a separate credential; otherwise it uses `SARVAM_API_KEY`. The Voice Agents key is separate: use the key from Voice Agents → Settings → API Key for live sessions. The service account JSON is one line. Alternatively, use Google Application Default Credentials with permission to access Firebase. Set `FRONTEND_ORIGIN=http://localhost:5173,http://localhost:5174` for local development. `TASKPILOT_LOCAL_DB_PATH` optionally selects the SQLite file used by local accounts.
 
 The TaskPilot Managed Agent lead and inline specialist definitions are provisioned by `python backend/provision_work_agent.py`. It creates or updates and deploys the real agent in your Sarvam account. Set the returned agent ID as `SARVAM_MANAGED_AGENT_ID`. Do not place any Sarvam key in Vite or another browser environment variable.
 
@@ -100,6 +104,7 @@ Read aloud uses Bulbul v4 Pro exclusively. The Expressive delivery option adds a
 - Document AI extracts PDF text into the agent composer for review.
 - Content Studio Dubbing localizes user-provided study media into one target language, with audio and subtitle exports.
 - Voice Agents provides a separate live, two-way voice session in the floating TaskPilot bot. Its browser SDK requests a short-lived connection URL through an authenticated backend proxy; the dedicated Voice Agents key stays on the backend.
+- Digital Twin compares a user-entered weekly study/focus capacity and optional task deadline changes with real task, schedule, and focus history. It combines 105B analysis, EmbeddingGemma 2 retrieval, Prism choice probabilities, and an independent Managed Agent review.
 
 To test on the deployed app, sign in and open **AI agent → Language and document tools**.
 Choose Saaras or Dictate, record a short command, review the transcript and send it.
@@ -117,6 +122,10 @@ To try Voice Agents, sign in, open the floating bot, choose **Voice**, and start
 Allow microphone access; the session ends when you select **End voice session** or leave it idle
 for 15 seconds. Sarvam must have a committed version of the configured app,
 plus the separate Voice Agents key. The optional Cowork connector setup is documented in Deployment.
+
+### Digital Twin
+
+Open **Digital Twin** from the workspace navigation. The dashboard reads the current user's pending and completed tasks, deadlines, saved schedules, and focus history. Enter a what-if description and weekly study/focus hours; optionally set alternate deadlines for pending tasks. Run the simulation to retrieve related user history with EmbeddingGemma 2, get a specialist assessment from the configured Managed Agent team, analyze the comparison with Sarvam 105B, and score the options with Sarvam Prism. Open a saved simulation to review it later. The simulation itself does not modify tasks; choose **Apply task date changes** to write validated recommendations to pending tasks. A new workspace with no saved task or focus history needs records before simulation can run. The same backend Sarvam key and Managed Agent ID used by the execution workspace are required; the feature adds no environment variables.
 
 ```powershell
 cd frontend
@@ -144,15 +153,39 @@ human review. The report's character error rate measures the combined speech rou
 it cannot identify which model caused a difference. Listen before submitting beta feedback.
 The recorded run is in `backend/bulbul-beta-report.json` in the repository.
 
+## Personal Sarvam key
+
+Signed-in users can open **Settings** and save a personal Sarvam key. The backend validates it with one short EmbeddingGemma 2 request (this can consume usage), encrypts it using `TASKPILOT_SECRET_ENCRYPTION_KEY`, and stores only the ciphertext under that user's account. The plaintext is never returned to the browser. Supported Sarvam API calls and Token Factory embeddings use that user key; the existing server key remains the fallback for users without a saved key and for guest workspaces. Managed Agents and Voice Agents may require their own service credentials. Key validation proves embedding access only, not access to every model or beta product.
+
+## Android source
+
+The `android/` project is a native Android shell around the deployed TaskPilot web application. It retains the existing account and data flow, asks Android for microphone access only after the web page requests audio capture, restricts audio capture to the TaskPilot origin, and uses Android's system document picker for uploads. It does not implement AccessibilityService or unattended device automation. Build with Android Studio/Gradle and an installed Android SDK; the current development environment did not have the SDK or Gradle installed, so no APK has been built or signed.
+
+## Cross-platform status
+
+| Client | Current status |
+| --- | --- |
+| Web | Existing deployed web application and authenticated workspace. |
+| Android | Native WebView shell source is in `android/`; a GitHub Actions workflow builds an installable debug-signed APK and publishes it as a GitHub Release when an `android-v*` tag is pushed. The landing page links to the latest APK. |
+| Windows desktop agent | Not implemented. The website can be opened on Windows, but it does not control Windows applications, mouse, keyboard or files. |
+
+Download the latest installable Android APK from [GitHub Releases](https://github.com/Gyuvasuryateja/TaskPilot-AI/releases/latest). Android may ask the user to allow installing apps from the browser or file manager used to download the APK. The release APK is debug-signed for sideload testing, not Play Store distribution.
+
+The Android shell does not run background automation, request notification permission or enable AccessibilityService. It reuses the real web app, including recurring schedules. Scheduled runs create TaskPilot tasks through Sarvam; they do not operate other Android apps. A GitHub Actions worker checks due schedules every five minutes, with a fifteen-minute catch-up window, so it does not depend on the Render web service staying awake. Configure its four repository secrets as described below.
+
 ## Deployment
+
+### GitHub scheduled automation
+
+The repository workflow `.github/workflows/recurring-schedules.yml` checks for due schedules every five minutes and calls the same Firebase-backed scheduler as the web app. In GitHub, open **Settings → Secrets and variables → Actions → New repository secret** and add `FIREBASE_PROJECT_ID`, `FIREBASE_CREDENTIALS_JSON`, `SARVAM_API_KEY`, and the same `TASKPILOT_SECRET_ENCRYPTION_KEY` used by Render. These secrets are required for the workflow; never put them in repository files. Run **Actions → Recurring TaskPilot schedules → Run workflow** once to verify setup. Daily scheduled plans call Sarvam and can consume API credits.
 
 ### Render
 
-Create a web service from the repository using `render.yaml` or set the root directory to `backend`. Build with `pip install -r requirements.txt` and start with `uvicorn main:app --host 0.0.0.0 --port $PORT`. Set `SARVAM_API_KEY`, `SARVAM_MANAGED_AGENT_ID`, `SARVAM_VOICE_AGENT_API_KEY`, `FIREBASE_PROJECT_ID`, `FIREBASE_CREDENTIALS_JSON` and `FRONTEND_ORIGIN` in Render's environment settings. Set `SARVAM_MANAGED_AGENTS_API_KEY` only when Managed Agents uses a separate key; otherwise it falls back to `SARVAM_API_KEY`. Use the deployed Vercel origin for `FRONTEND_ORIGIN`. The health endpoint is `/health`.
+Create a web service from the repository using `render.yaml` or set the root directory to `backend`. Build with `pip install -r requirements.txt` and start with `uvicorn main:app --host 0.0.0.0 --port $PORT`. Set `SARVAM_API_KEY`, `TASKPILOT_SECRET_ENCRYPTION_KEY`, `SARVAM_MANAGED_AGENT_ID`, `SARVAM_VOICE_AGENT_API_KEY`, `FIREBASE_PROJECT_ID`, `FIREBASE_CREDENTIALS_JSON` and `FRONTEND_ORIGIN` in Render's environment settings. Generate `TASKPILOT_SECRET_ENCRYPTION_KEY` with `backend/.venv/Scripts/python.exe -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"` and keep the same value for the lifetime of stored personal keys. Rotating it requires re-encrypting each user key first. Set `SARVAM_MANAGED_AGENTS_API_KEY` only when Managed Agents uses a separate key; otherwise it falls back to `SARVAM_API_KEY`. Use the deployed Vercel origin for `FRONTEND_ORIGIN`. The health endpoint is `/health`.
 
 To register the TaskPilot MCP connector in Sarvam Cowork, sign in to TaskPilot, open AI agent → Connect Sarvam Cowork, generate a connector key, and copy it when shown. In Cowork, add a remote MCP server at the deployed backend URL ending in `/mcp`, choose bearer authentication and paste that key. The connector can list, create, complete and reschedule tasks for the TaskPilot account that generated the key. Revoke it from TaskPilot if it is exposed. Cowork-created agents cannot be managed through the Managed Agents API; TaskPilot provisions its own separate Managed Agent team.
 
-The in-process scheduler runs every minute while the service is awake. Free instances can sleep, so reminders and rescheduling may be delayed until the service wakes. For reliable unattended scheduling, use an always-on instance or a separately scheduled worker. Reminders are stored in the app inbox and displayed when the app is open. Email and push delivery are not included.
+The app scheduler can process due schedules in the web service, and GitHub Actions checks due schedules every five minutes with a fifteen-minute catch-up window. Recurring agent schedules create real tasks through Sarvam at the selected local time and weekday. Firestore run locks prevent the web service and GitHub worker from executing a schedule twice. Schedules outside the catch-up window can be missed if the hosted workflow is delayed or disabled. Reminders are stored in the app inbox and displayed when the app is open. Email and push delivery are not included.
 
 ### Vercel
 
@@ -163,7 +196,7 @@ Import the repository with root directory `frontend`, framework Vite and output 
 1. Sign in and show the empty workspace.
 2. Ask the agent to plan a project with a deadline and verify the created steps.
 3. Record a command in Hindi or Telugu, review the transcript and send it.
-4. Complete a task and run Focus mode.
+4. Run a short sprint from the TaskPilot Bot Timer tab.
 5. Open Analytics and play an agent response aloud.
 
 Record this flow with your screen recorder after configuring Firebase and deploying. No prerecorded demo or synthetic account data is bundled.

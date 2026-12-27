@@ -340,7 +340,7 @@ export function FloatingBot({
           ? `${pendingCount} pending ${pendingCount === 1 ? 'task' : 'tasks'}${dueTodayCount ? ` (${dueTodayCount} due today)` : ''}`
           : 'no pending tasks yet'
       if (p === 'focus') {
-        return { id: 'welcome', role: 'bot', text: `Focus mode active · ${taskNote}. Share one priority and I'll keep it concise.` }
+        return { id: 'welcome', role: 'bot', text: `Focus coach active · ${taskNote}. Share one priority and I'll keep it concise.` }
       }
       if (p === 'coach') {
         const accessNote = accessMode === 'guest' ? 'Guest work stays saved in this browser; sign in if you want account sync.' : 'Your account workspace is ready to sync across sessions.'
@@ -618,10 +618,11 @@ export function FloatingBot({
     }
 
     if (mode === 'workspace' && onNavigate) {
-      if (/\b(focus mode|pomodoro|open focus)\b/.test(lower)) {
-        onNavigate('Focus mode')
+      if (/\b(focus|pomodoro|open focus|timer|sprint)\b/.test(lower)) {
+        setTab('timer')
+        setOpen(true)
         triggerSuperJump()
-        pushMessage({ role: 'bot', text: 'Jumped over to Focus mode. Start when you are ready.' })
+        pushMessage({ role: 'bot', text: 'Opened the Timer tab. Start a sprint when you are ready.' })
         return
       }
       if (/\b(analytics|stats|streak|progress)\b/.test(lower)) {

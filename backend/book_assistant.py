@@ -91,7 +91,7 @@ def create_book_router(user, sarvam, matches_script):
             "key ideas and a simple example when useful. Keep the response concise for listening."
         )
         try:
-            result = sarvam(timeout=90).chat.completions_v2(
+            result = sarvam(timeout=90, uid=uid).chat.completions_v2(
                 model="sarvam-105b", max_tokens=1800, reasoning_effort="low",
                 messages=[{"role": "system", "content": instruction},
                           {"role": "user", "content": f"Passage:\n{data.text}\n\nQuestion: {data.question or 'Summarize and explain.'}"}])
@@ -99,7 +99,7 @@ def create_book_router(user, sarvam, matches_script):
             if not answer:
                 raise ValueError()
             if data.language != "en-IN" and not matches_script(answer, data.language):
-                translated = sarvam(timeout=90).chat.completions_v2(
+                translated = sarvam(timeout=90, uid=uid).chat.completions_v2(
                     model="sarvam-105b", max_tokens=1800, reasoning_effort="low",
                     messages=[
                         {"role": "system", "content": "Translate the explanation into " + LANGUAGES[data.language] +

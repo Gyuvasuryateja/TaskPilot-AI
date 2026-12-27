@@ -1,0 +1,47 @@
+import React, { useEffect, useState } from 'react'
+import { KeyRound, ShieldCheck, Trash2 } from 'lucide-react'
+import { request } from './api'
+
+type KeyStatus = { configured: boolean; source: 'personal' | 'platform' | 'none'; masked: string | null; embedding_access: boolean | null }
+
+export function Settings() {
+  const [status, setStatus] = useState<KeyStatus | null>(null)
+  const [key, setKey] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [message, setMessage] = useState('')
+  const [error, setError] = useState('')
+  const load = async () => setStatus(await request<KeyStatus>('/settings/sarvam-key'))
+  useEffect(() => { void load().catch(e => setError((e as Error).message)) }, [])
+  async function save(e: React.FormEvent) {
+    e.preventDefault(); setBusy(true); setError(''); setMessage('')
+    try {
+      const next = await request<KeyStatus>('/settings/sarvam-key', { key }, 'PUT')
+      setStatus(next); setKey(''); setMessage('Key validated for EmbeddingGemma 2 and saved encrypted to your account.')
+    } catch (e) { setError((e as Error).message) } finally { setBusy(false) }
+  }
+  async function remove() {
+    setBusy(true); setError(''); setMessage('')
+    try { setStatus(await request<KeyStatus>('/settings/sarvam-key', undefined, 'DELETE')); setMessage('Your personal key was removed.') }
+    catch (e) { setError((e as Error).message) } finally { setBusy(false) }
+  }
+  return <>
+    <div className="heading"><div><div className="eyebrow">ACCOUNT PREFERENCES</div><h1>Settings</h1><p>Manage the Sarvam key used by your workspace.</p></div></div>
+    <section className="panel key-settings-panel">
+      <div className="panel-head"><div><div className="eyebrow">SARVAM API ACCESS</div><h2><KeyRound size={20} /> Bring your own key</h2></div>
+        <span className={'pill ' + (status?.source === 'personal' ? 'high' : status?.configured ? 'medium' : 'low')}>{!status ? 'Checking' : status.source === 'personal' ? 'Personal key' : status.source === 'platform' ? 'Workspace key' : 'Not configured'}</span>
+      </div>
+      <p>Your key is sent directly to the TaskPilot backend over HTTPS, validated there, encrypted at rest, and never returned to this page. Sarvam requests for supported products use your saved key.</p>
+      {status?.source === 'personal' && <div className="key-status"><ShieldCheck size={18} /><span>Connected · {status.masked} · EmbeddingGemma 2 access verified</span></div>}
+      {status?.source === 'platform' && <div className="key-status"><ShieldCheck size={18} /><span>The workspace currently uses its server-side Sarvam key. Add a personal key to use your account’s key instead.</span></div>}
+      {status?.source === 'none' && <div className="key-status">No Sarvam key is configured for this workspace yet.</div>}
+      <form className="key-entry-form" onSubmit={save}>
+        <label htmlFor="sarvam-api-key">Sarvam API key</label>
+        <input id="sarvam-api-key" type="password" autoComplete="new-password" spellCheck={false} value={key} onChange={e => setKey(e.target.value)} placeholder="Paste your Sarvam API key" />
+        <small>Save checks EmbeddingGemma 2 using a short verification request, which may count toward your Sarvam usage. Other products can have separate access requirements.</small>
+        {message && <div className="success-message" role="status">{message}</div>}{error && <div className="error" role="alert">{error}</div>}
+        <div className="button-row"><button className="primary" disabled={busy || !key.trim()}>{busy ? 'Checking and saving…' : 'Validate and save key'}</button>{status?.source === 'personal' && <button className="secondary" type="button" disabled={busy} onClick={() => void remove()}><Trash2 size={16} /> Remove key</button>}</div>
+      </form>
+      <div className="key-security-note"><ShieldCheck size={17} /><span>Encrypted with a backend-only secret. Your key is scoped to your signed-in TaskPilot account; guest workspaces cannot read it.</span></div>
+    </section>
+  </>
+}

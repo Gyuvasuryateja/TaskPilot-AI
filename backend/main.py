@@ -28,6 +28,7 @@ from fastapi.responses import StreamingResponse
 from firebase_admin import auth, credentials, firestore
 from pydantic import BaseModel, Field, ValidationError
 from sarvamai import SarvamAI
+from cryptography.fernet import Fernet, InvalidToken
 from actor_storage import ActorStore, actor_collection, actor_document
 
 load_dotenv(Path(__file__).with_name(".env"))
@@ -124,7 +125,7 @@ def _rate_actor(request: Request, uid: str):
     guest = uid.startswith("guest_")
     special = path in {"/api/hydrate", "/api/import-guest", "/api/guest-data"}
     ai = any(path.startswith(prefix) for prefix in (
-        "/agent", "/work/", "/voice-agent/", "/transcribe", "/speak", "/translate", "/dictate", "/document-intake", "/dubbing", "/website", "/books", "/youtube",
+        "/agent", "/work/", "/digital-twin/", "/voice-agent/", "/transcribe", "/speak", "/translate", "/dictate", "/document-intake", "/dubbing", "/website", "/books", "/youtube",
     ))
     if special:
         category, actor_limit, ip_limit = "special", 15, 30
@@ -193,6 +194,80 @@ def user_ref(uid):
     if uid.startswith(("guest_", "local_")):
         return actor_document(actor_store, uid, f"users/{uid}")
     return firebase().collection("users").document(uid)
+
+
+def encryption_box():
+    raw = os.getenv("TASKPILOT_SECRET_ENCRYPTION_KEY", "").strip()
+    if not raw:
+        raise HTTPException(503, "Per-user key storage is not configured. Set TASKPILOT_SECRET_ENCRYPTION_KEY on the backend.")
+    try:
+        return Fernet(raw.encode("ascii"))
+    except (ValueError, UnicodeEncodeError):
+        raise HTTPException(503, "Per-user key storage configuration is invalid.") from None
+
+
+def user_sarvam_key(uid):
+    stored = user_ref(uid).collection("settings").document("sarvam_api_key").get()
+    if stored.exists:
+        cipher = (stored.to_dict() or {}).get("ciphertext", "")
+        if not cipher:
+            raise HTTPException(503, "Your saved Sarvam key could not be read. Remove it and save it again.")
+        try:
+            return encryption_box().decrypt(cipher.encode("ascii")).decode("utf-8")
+        except (InvalidToken, UnicodeDecodeError, ValueError):
+            raise HTTPException(503, "Your saved Sarvam key could not be decrypted. Check backend encryption configuration.") from None
+    return os.getenv("SARVAM_API_KEY", "").strip()
+
+
+class SarvamKeyInput(BaseModel):
+    key: str = Field(min_length=12, max_length=512)
+
+
+@app.get("/settings/sarvam-key")
+def sarvam_key_status(uid=Depends(signed_in_user)):
+    stored = user_ref(uid).collection("settings").document("sarvam_api_key").get()
+    if stored.exists:
+        key = user_sarvam_key(uid)
+        return {"configured": True, "source": "personal", "masked": "••••" + key[-4:], "embedding_access": True}
+    return {"configured": bool(os.getenv("SARVAM_API_KEY")), "source": "platform" if os.getenv("SARVAM_API_KEY") else "none",
+            "masked": None, "embedding_access": None}
+
+
+@app.put("/settings/sarvam-key")
+def save_sarvam_key(data: SarvamKeyInput, uid=Depends(signed_in_user)):
+    key = data.key.strip()
+    if not key or any(ch.isspace() for ch in key):
+        raise HTTPException(422, "Enter a valid Sarvam API key without spaces.")
+    box = encryption_box()
+    body = json.dumps({"model": "embeddinggemma-2", "input": ["TaskPilot API key verification"], "encoding_format": "float"}).encode()
+    request = URLRequest("https://api.sarvam.ai/v2/embeddings", data=body, headers={
+        "api-subscription-key": key, "Content-Type": "application/json", "Accept": "application/json",
+    }, method="POST")
+    try:
+        with urlopen(request, timeout=30) as response:
+            result = json.loads(response.read())
+        if not result.get("data"):
+            raise ValueError("Embedding response was empty")
+    except HTTPError as exc:
+        if exc.code in (401, 403):
+            raise HTTPException(422, "Sarvam rejected this key or it does not have EmbeddingGemma access.") from None
+        if exc.code == 429:
+            raise HTTPException(503, "Sarvam rate limited key validation. Wait briefly and retry.") from None
+        raise HTTPException(502, "Sarvam could not validate this key. Please retry.") from None
+    except (URLError, TimeoutError, ValueError, json.JSONDecodeError):
+        raise HTTPException(502, "Could not validate the Sarvam key. Check the connection and retry.") from None
+    user_ref(uid).collection("settings").document("sarvam_api_key").set({
+        "ciphertext": box.encrypt(key.encode("utf-8")).decode("ascii"), "updated": now(),
+        "validated_capability": "embeddinggemma-2",
+    })
+    return {"configured": True, "source": "personal", "masked": "••••" + key[-4:], "embedding_access": True}
+
+
+@app.delete("/settings/sarvam-key")
+def delete_sarvam_key(uid=Depends(signed_in_user)):
+    user_ref(uid).collection("settings").document("sarvam_api_key").delete()
+    return {"configured": bool(os.getenv("SARVAM_API_KEY")), "source": "platform" if os.getenv("SARVAM_API_KEY") else "none",
+            "masked": None, "embedding_access": None}
 
 
 def now():
@@ -489,10 +564,20 @@ def process_agent_schedules(uid):
         try:
             tz = ZoneInfo(schedule.get("timezone", "Asia/Kolkata"))
             local = utc_now.astimezone(tz)
-            if local.strftime("%H:%M") != schedule.get("time") or local.weekday() not in schedule.get("weekdays", []):
+            scheduled_time = schedule.get("time", "")
+            if not re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d", scheduled_time):
                 continue
-            run_key = local.strftime("%Y-%m-%d-%H-%M")
-            if schedule.get("last_run_key") == run_key:
+            scheduled_hour, scheduled_minute = (int(part) for part in scheduled_time.split(":"))
+            scheduled_at = local.replace(hour=scheduled_hour, minute=scheduled_minute, second=0, microsecond=0)
+            if scheduled_at > local:
+                scheduled_at -= timedelta(days=1)
+            minutes_after_schedule = (local - scheduled_at).total_seconds() / 60
+            # Catch up across midnight for the 5-minute hosted scheduler or a brief backend restart.
+            if scheduled_at.weekday() not in schedule.get("weekdays", []) or not 0 <= minutes_after_schedule <= 15:
+                continue
+            run_key = scheduled_at.strftime("%Y-%m-%d-") + scheduled_time.replace(":", "-")
+            last_run_key = str(schedule.get("last_run_key") or "")
+            if last_run_key == run_key or last_run_key.startswith(scheduled_at.strftime("%Y-%m-%d-")):
                 continue
             lock_ref = user_ref(uid).collection("agent_schedule_runs").document(schedule_doc.id + "_" + run_key)
             from google.api_core.exceptions import AlreadyExists
@@ -628,8 +713,8 @@ def language_instruction(language: str | None) -> str:
             "Keep tool names, IDs and ISO dates unchanged. Write new task titles and steps in the reply language.")
 
 
-def sarvam(timeout=None):
-    key = os.getenv("SARVAM_API_KEY")
+def sarvam(timeout=None, uid=None):
+    key = user_sarvam_key(uid) if uid else os.getenv("SARVAM_API_KEY", "").strip()
     if not key:
         raise HTTPException(503, "Sarvam is not configured")
     return SarvamAI(api_subscription_key=key, **({"timeout": timeout} if timeout else {}))
@@ -747,7 +832,7 @@ def agent(data: AgentInput, uid=Depends(user)):
         tz = ZoneInfo(data.timezone)
     except (ZoneInfoNotFoundError, ValueError):
         raise HTTPException(422, "Unknown timezone") from None
-    client = sarvam()
+    client = sarvam(uid=uid)
     existing = [serialize({"id": d.id, **d.to_dict()}) for d in tasks(uid).where("status", "==", "pending").stream()]
     messages = [
         {"role": "system", "content": "You are TaskPilot, a personal execution agent. Use tools to perform requested task changes. Break large tasks into concrete steps and assign priority. When the user names a deadline day, set due to the end of that local day unless a time is specified. Include the timezone offset in ISO dates. Never claim changes without tool success. Ask when intent is unclear. Current local time: " + now().astimezone(tz).isoformat()},
@@ -850,7 +935,7 @@ def agent_stream(data: AgentInput, uid=Depends(user)):
         actions = []
         input_tokens = output_tokens = latency_ms = 0
         try:
-            client = sarvam()
+            client = sarvam(uid=uid)
             for turn in range(5):
                 started = time.perf_counter()
                 completion_stream = client.chat.completions_v2(
@@ -965,7 +1050,7 @@ def transcribe(file: UploadFile = File(...), language: str = Form("en-IN"), uid=
     if not content or len(content) > 10_000_000:
         raise HTTPException(413, "Audio must be between 1 byte and 10 MB")
     try:
-        response = sarvam().speech_to_text.transcribe(
+        response = sarvam(uid=uid).speech_to_text.transcribe(
             file=(file.filename or "recording.webm", content, (file.content_type or "audio/webm").split(";", 1)[0].strip().lower()),
             model="saaras:v4", mode="transcribe", language_code=language)
         return {"text": response.transcript}
@@ -989,7 +1074,7 @@ def speak(data: SpeechInput, uid=Depends(user)):
         speech_text = ("<happy> " if data.style == "expressive" else "") + data.text
         if len(speech_text) > 500:
             raise HTTPException(422, "Speech text including tags must be 500 characters or fewer")
-        response = sarvam(timeout=90).text_to_speech.convert(text=speech_text, language_code=data.language,
+        response = sarvam(timeout=90, uid=uid).text_to_speech.convert(text=speech_text, language_code=data.language,
                     model="bulbul:v4-pro", speaker="aparna_en_companion", pace=pace,
                     output_audio_codec="wav")
         return {"audio": response.audios[0]}
@@ -1038,7 +1123,7 @@ def translate(data: TranslationInput, uid=Depends(user)):
         if source == "auto" and data.model == "sarvam-translate:v1":
             source = script_language(data.text) or "en-IN"
         options = {"output_script": "fully-native"} if data.model == "mayura:v1" else {}
-        result = sarvam(timeout=90).text.translate(
+        result = sarvam(timeout=90, uid=uid).text.translate(
             input=data.text, source_language_code=source, target_language_code=data.target,
             model=data.model, **options)
         return {"text": result.translated_text, "source": result.source_language_code}
@@ -1058,7 +1143,7 @@ def triage(task_id: str, uid=Depends(user)):
         raise HTTPException(404, "Task not found")
     try:
         task = serialize(doc.to_dict())
-        result = sarvam(timeout=70).decisions.create(
+        result = sarvam(timeout=70, uid=uid).decisions.create(
             model="sarvam-prism", state={k: task.get(k) for k in ("title", "steps", "due", "priority")},
             questions={"priority": {"type": "choice",
                 "instructions": "Which priority best fits this task given its deadline and stated details?",
@@ -1081,7 +1166,7 @@ def dictate(file: UploadFile = File(...), language: str = Form("en-IN"), uid=Dep
     if not content or len(content) > 10_000_000:
         raise HTTPException(413, "Audio must be between 1 byte and 10 MB")
     try:
-        result = sarvam(timeout=90).dictate.transcribe(
+        result = sarvam(timeout=90, uid=uid).dictate.transcribe(
             file=(file.filename or "recording.webm", content, (file.content_type or "audio/webm").split(";")[0]),
             language_code={"od-IN": "or-IN"}.get(language, language), mode="transcribe")
         return {"text": result.text, "degraded": bool(result.degraded)}
@@ -1098,7 +1183,7 @@ def document_intake(file: UploadFile = File(...), uid=Depends(user)):
     if not content.startswith(b"%PDF-") or len(content) > 10_000_000:
         raise HTTPException(422, "Upload a PDF of up to 10 MB")
     try:
-        job = sarvam(timeout=90).doc_ai.parse(
+        job = sarvam(timeout=90, uid=uid).doc_ai.parse(
             file=[(file.filename or "document.pdf", content, "application/pdf")], output_format="json")
         user_ref(uid).collection("document_jobs").document(job.job_id).set({"created": now()})
         return {"job_id": job.job_id, "status": job.status}
@@ -1116,7 +1201,7 @@ def document_status(job_id: str, uid=Depends(user)):
     if not user_ref(uid).collection("document_jobs").document(job_id).get().exists:
         raise HTTPException(404, "Document job not found")
     try:
-        client = sarvam(timeout=70).doc_ai
+        client = sarvam(timeout=70, uid=uid).doc_ai
         status = client.get_status(job_id).status
         text = ""
         if status in ("completed", "partially_completed"):
@@ -1155,7 +1240,7 @@ def start_dubbing(
         with tempfile.NamedTemporaryFile(suffix=ext, delete=False) as temp:
             temp.write(content)
             temp_path = Path(temp.name)
-        client = sarvam(timeout=180)
+        client = sarvam(timeout=180, uid=uid)
         media_name = Path(file.filename or "study-media").name[:180]
         output_type = "video" if ext in {".mp4", ".mov", ".mkv", ".webm", ".avi", ".flv", ".wmv"} else "audio"
         options = {"voice_cloning": True, "num_speakers": -1} if preserve_voice else {
@@ -1203,7 +1288,7 @@ def dubbing_status(job_id: str, uid=Depends(user)):
     if not user_ref(uid).collection("dubbing_jobs").document(job_id).get().exists:
         raise HTTPException(404, "Dubbing job not found")
     try:
-        client = sarvam(timeout=70).dubbing
+        client = sarvam(timeout=70, uid=uid).dubbing
         job = client.get_live_status(job_id=job_id).data
         exports = []
         if job.status in {"completed", "partial_failure"}:
@@ -1233,7 +1318,10 @@ from website_assistant import create_website_router
 app.include_router(create_website_router(user, user_ref, matches_script))
 
 from work_agents import create_work_router
-app.include_router(create_work_router(user, user_ref, tasks, agent, AgentInput, LANGUAGE_NAMES))
+app.include_router(create_work_router(user, user_ref, tasks, agent, AgentInput, LANGUAGE_NAMES, user_sarvam_key))
+
+from digital_twin import create_digital_twin_router
+app.include_router(create_digital_twin_router(user, user_ref, tasks, sarvam, record_model_usage, user_sarvam_key))
 
 from cowork_mcp import create_cowork_router
 app.include_router(create_cowork_router(user, firebase, user_ref, tasks, TaskInput, TaskPatch, save_task, update_task))

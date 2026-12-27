@@ -112,8 +112,7 @@ def safe_text(value):
     return ""
 
 
-def embed_text(text, prefix):
-    key = os.getenv("SARVAM_API_KEY")
+def embed_text(text, prefix, key):
     if not key:
         raise HTTPException(503, "Sarvam Token Factory is not configured on the backend.")
     body = json.dumps({"model": "embeddinggemma-2", "input": [prefix + text], "encoding_format": "float"}).encode()
@@ -149,7 +148,7 @@ def work_event(run_ref, kind, summary, details=None):
     run_ref.collection("events").document().set(item)
 
 
-def create_work_router(user_dep, user_ref, tasks_ref, agent_handler, agent_input_type, language_names):
+def create_work_router(user_dep, user_ref, tasks_ref, agent_handler, agent_input_type, language_names, user_sarvam_key):
     router = APIRouter()
 
     def configured_agent_id():
@@ -207,7 +206,7 @@ def create_work_router(user_dep, user_ref, tasks_ref, agent_handler, agent_input
         knowledge_docs = list(user_ref(uid).collection("agent_knowledge").limit(40).stream())
         scored = []
         if knowledge_docs:
-            query_vector, query_tokens = embed_text(goal, "task: search result | query: ")
+            query_vector, query_tokens = embed_text(goal, "task: search result | query: ", user_sarvam_key(uid))
             track_embedding(uid, query_tokens)
             for doc in knowledge_docs:
                 item = doc.to_dict()
@@ -473,7 +472,7 @@ def create_work_router(user_dep, user_ref, tasks_ref, agent_handler, agent_input
 
     @router.post("/work/knowledge")
     def add_knowledge(data: KnowledgeInput, uid=Depends(user_dep)):
-        vector, prompt_tokens = embed_text(data.body, f"title: {data.title.strip()} | text: ")
+        vector, prompt_tokens = embed_text(data.body, f"title: {data.title.strip()} | text: ", user_sarvam_key(uid))
         ref = user_ref(uid).collection("agent_knowledge").document()
         ref.set({"title": data.title.strip(), "body": data.body.strip(), "source": data.source.strip(),
                  "embedding": vector, "embedding_model": "embeddinggemma-2", "created": datetime.now(UTC)})
