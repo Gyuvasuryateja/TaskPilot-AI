@@ -26,6 +26,7 @@ type BotMessage = {
   role: 'bot' | 'user'
   text: string
   language?: string
+  liveVoice?: boolean
   action?: { label: string; onClick: () => void }
 }
 
@@ -278,8 +279,45 @@ export function FloatingBot({
       setTab('voice')
       setOpen(true)
     }
+    const onVoiceStarted = () => {
+      voiceCaptureLockedRef.current = true
+      setVoiceCaptureLocked(true)
+      setTab('chat')
+      setOpen(true)
+    }
+    const onVoiceState = (event: Event) => {
+      const detail = (event as CustomEvent<{ wakeEnabled: boolean; active: boolean; busy: boolean }>).detail
+      const locked = Boolean(detail?.wakeEnabled || detail?.active || detail?.busy)
+      voiceCaptureLockedRef.current = locked
+      setVoiceCaptureLocked(locked)
+      if (locked && recorderRef.current?.state === 'recording') {
+        recorderRef.current.stop()
+        setRecording(false)
+      }
+    }
+    const onVoiceTranscript = (event: Event) => {
+      const detail = (event as CustomEvent<{ role: string; content: string }>).detail
+      const text = detail?.content?.trim()
+      if (!text) return
+      setTab('chat')
+      setOpen(true)
+      setMessages(current => [...current.slice(-49), {
+        id: `voice-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        role: detail.role === 'assistant' || detail.role === 'agent' ? 'bot' : 'user',
+        text,
+        liveVoice: true,
+      }])
+    }
     window.addEventListener('taskpilot:open-voice', openVoice)
-    return () => window.removeEventListener('taskpilot:open-voice', openVoice)
+    window.addEventListener('taskpilot:voice-started', onVoiceStarted)
+    window.addEventListener('taskpilot:voice-state', onVoiceState)
+    window.addEventListener('taskpilot:voice-transcript', onVoiceTranscript)
+    return () => {
+      window.removeEventListener('taskpilot:open-voice', openVoice)
+      window.removeEventListener('taskpilot:voice-started', onVoiceStarted)
+      window.removeEventListener('taskpilot:voice-state', onVoiceState)
+      window.removeEventListener('taskpilot:voice-transcript', onVoiceTranscript)
+    }
   }, [])
 
   const greetingFor = (p: Persona): BotMessage => {
@@ -304,6 +342,8 @@ export function FloatingBot({
   }
 
   const [messages, setMessages] = useState<BotMessage[]>(() => [greetingFor('playful')])
+  const [voiceCaptureLocked, setVoiceCaptureLocked] = useState(false)
+  const voiceCaptureLockedRef = useRef(false)
 
   const prevPendingRef = useRef(pendingCount)
   const launcherRef = useRef<HTMLButtonElement>(null)
@@ -657,7 +697,7 @@ export function FloatingBot({
   }
 
   async function toggleMic() {
-    if (!onTranscribe) return
+    if (!onTranscribe || voiceCaptureLockedRef.current) return
     if (recording) {
       recorderRef.current?.stop()
       setRecording(false)
@@ -682,6 +722,7 @@ export function FloatingBot({
           window.clearInterval(recordTimerRef.current)
           recordTimerRef.current = null
         }
+        if (voiceCaptureLockedRef.current) return
         setBusy(true)
         try {
           const mime = rec.mimeType.split(';')[0] || 'audio/webm'
@@ -892,10 +933,11 @@ export function FloatingBot({
               </div>
 
               <div className="tp-bot-messages" ref={listRef} aria-live="polite">
+                {voiceCaptureLocked && <div className="tp-bot-voice-lock" role="status">Hey TaskPilot is listening. Bot microphone capture is paused; live voice turns appear here.</div>}
                 {messages.map(msg => (
                   <div key={msg.id} className={`tp-bot-msg ${msg.role}`}>
                     <p>{msg.text}</p>
-                    {msg.role === 'bot' && (msg.action || (onSpeak && mode === 'workspace')) && (
+                    {msg.role === 'bot' && (msg.action || (onSpeak && mode === 'workspace' && !msg.liveVoice && !voiceCaptureLocked)) && (
                       <div className="tp-bot-msg-actions">
                         {msg.action && (
                           <button
@@ -909,7 +951,7 @@ export function FloatingBot({
                             {msg.action.label} <ArrowRight size={13} />
                           </button>
                         )}
-                        {onSpeak && mode === 'workspace' && (
+                        {onSpeak && mode === 'workspace' && !msg.liveVoice && !voiceCaptureLocked && (
                           speaking ? (
                             <button type="button" className="tp-bot-msg-btn" onClick={() => onStopSpeaking?.()}>
                               <Square size={12} /> Stop
@@ -982,9 +1024,9 @@ export function FloatingBot({
                   <button
                     type="button"
                     className={`tp-bot-mic ${recording ? 'is-recording' : ''}`}
-                    title={recording ? 'Stop recording' : 'Voice input'}
-                    aria-label={recording ? 'Stop recording' : 'Voice input'}
-                    disabled={busy}
+                    title={voiceCaptureLocked ? 'Unavailable while Hey TaskPilot is listening or in a live session' : recording ? 'Stop recording' : 'Voice input'}
+                    aria-label={voiceCaptureLocked ? 'Voice input paused while the voice agent is active' : recording ? 'Stop recording' : 'Voice input'}
+                    disabled={busy || voiceCaptureLocked}
                     onClick={() => void toggleMic()}
                   >
                     {recording ? <Square size={15} /> : <Mic size={17} />}

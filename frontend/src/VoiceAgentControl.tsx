@@ -106,12 +106,14 @@ export function VoiceAgentControl({ language }: { language: string }) {
         stateCallback: next => setState(next),
         transcriptCallback: async (message: ServerTranscriptMsg) => {
           setLines(current => [...current.slice(-7), { role: message.role, content: message.content }])
+          window.dispatchEvent(new CustomEvent('taskpilot:voice-transcript', { detail: { role: message.role, content: message.content } }))
         },
       })
       agentRef.current = sdk
       await sdk.start()
       const connected = await sdk.waitForConnect(15)
       if (!connected) throw new Error('The voice agent did not connect. Please try again.')
+      window.dispatchEvent(new CustomEvent('taskpilot:voice-started'))
     } catch (cause) {
       const message = cause instanceof Error ? cause.message : 'Could not start the voice agent.'
       setError(message.replace(/X-API-Key[^\s]*/gi, ''))
@@ -217,6 +219,16 @@ export function VoiceAgentControl({ language }: { language: string }) {
   }
 
   const active = agentRef.current !== null
+  function toggleWakeControl() {
+    if (busy) return
+    setWakeError('')
+    if (active) { void stop(); return }
+    if (wakeEnabled) { stopWakeWord(); return }
+    void enableWakeWord()
+  }
+  useEffect(() => {
+    window.dispatchEvent(new CustomEvent('taskpilot:voice-state', { detail: { wakeEnabled, active, busy } }))
+  }, [wakeEnabled, active, busy])
   const status = wakeEnabled && !active ? 'Quietly listening for “Hey TaskPilot”' : stateLabel[state]
   return <section className="tp-voice-agent" aria-label="Sarvam live voice agent">
     <div className="tp-voice-agent-heading">
@@ -237,11 +249,11 @@ export function VoiceAgentControl({ language }: { language: string }) {
         </div>}
     <small>Wake listening stays on only while enabled and TaskPilot is open. Your browser may process wake-word audio online. Internet and microphone access are required.</small>
     <div className="tp-wake-toggle-row">
-      <div><strong>Hey TaskPilot</strong><span>Wake phrase</span></div>
-      <button type="button" role="switch" aria-checked={wakeEnabled} aria-label={'Hey TaskPilot wake phrase ' + (wakeEnabled ? 'on' : 'off')} title={wakeError || 'Toggle Hey TaskPilot wake phrase'}
-        className={'tp-wake-toggle ' + (wakeEnabled ? 'is-on' : '')} disabled={busy || active}
-        onClick={() => wakeEnabled ? stopWakeWord() : void enableWakeWord()}>
-        <span>{wakeEnabled ? 'ON' : 'OFF'}</span><i />
+      <div title={wakeError || (active ? 'Live voice conversation' : 'Wake phrase')}><strong>Hey TaskPilot</strong><span>{active ? 'Live conversation' : wakeError || 'Wake phrase'}</span></div>
+      <button type="button" role="switch" aria-checked={wakeEnabled} aria-label={active ? 'End Hey TaskPilot voice session' : wakeEnabled ? 'Turn Hey TaskPilot wake phrase off' : 'Turn Hey TaskPilot wake phrase on'} title={active ? 'Click to end the live voice conversation' : wakeError || 'Toggle Hey TaskPilot wake phrase'}
+        className={'tp-wake-toggle ' + (wakeEnabled || active ? 'is-on' : '')} disabled={busy}
+        onClick={toggleWakeControl}>
+        <span>{active ? 'LIVE' : wakeEnabled ? 'ON' : 'OFF'}</span><i />
       </button>
     </div>
   </section>

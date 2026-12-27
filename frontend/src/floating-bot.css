@@ -33,6 +33,7 @@
 .tp-bot-persona-group button.is-active { border-color:#7764bd; background:#302747; color:#e3d8ff; }
 .tp-bot-jump-btn { color:#c7b7ff; }
 .tp-bot-messages { display:flex; flex:1; flex-direction:column; gap:9px; min-height:140px; max-height:min(300px,40vh); overflow:auto; padding:12px; scrollbar-color:#494364 transparent; }
+.tp-bot-voice-lock { padding:8px 10px; border:1px solid var(--teal-border); border-radius:9px; background:var(--teal-soft); color:var(--teal); font-size:11px; line-height:1.45; }
 .tp-bot-msg { max-width:88%; padding:10px 12px; border:1px solid rgba(153,163,193,.16); border-radius:12px 12px 12px 4px; background:#202739; }
 .tp-bot-msg.user { align-self:flex-end; border-color:rgba(151,124,235,.26); border-radius:12px 12px 4px 12px; background:#312746; }
 .tp-bot-msg p { margin:0; color:#e1e5f1; font-size:12px; line-height:1.55; white-space:pre-wrap; overflow-wrap:anywhere; }
@@ -193,6 +194,8 @@
 .sidebar-wake-control .tp-wake-toggle-row>div { gap:3px; }
 .sidebar-wake-control .tp-wake-toggle-row strong { font-size:12px; }
 .sidebar-wake-control .tp-wake-toggle-row span { font-size:10px; }
+.sidebar-wake-control .tp-wake-toggle-row>div { min-width:0; }
+.sidebar-wake-control .tp-wake-toggle-row span { max-width:148px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .sidebar-wake-control .tp-wake-toggle { min-width:66px; height:29px; cursor:pointer; }
 
 /* Keep the voice controls easy to read in both studio themes. */
