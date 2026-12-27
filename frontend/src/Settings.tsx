@@ -44,7 +44,7 @@ export function Settings({ account, onSignIn }: { account: AccountDetails; onSig
       <div className="panel-head"><div><div className="eyebrow">PROFILE</div><h2><UserRound size={20} /> My account</h2></div></div>
       {account.kind === 'guest' ? <><p>You are using a guest workspace. Sign in to view your account details.</p><button className="primary" onClick={onSignIn}>Sign in or create account</button></> :
         <dl className="account-details">
-          <div><dt>Username</dt><dd>{account.displayName || 'Not set'}</dd></div>
+          <div><dt>Username</dt><dd>{account.displayName || (account.email?.endsWith('@taskpilot.local') ? account.email.split('@')[0] : 'Not set')}</dd></div>
           <div><dt>Account type</dt><dd>{account.kind === 'local' ? 'TaskPilot account' : 'Firebase account'}</dd></div>
           {account.email && !account.email.endsWith('@taskpilot.local') && <div><dt>Email</dt><dd>{account.email}</dd></div>}
           {account.firebaseUser?.metadata.creationTime && <div><dt>Created</dt><dd>{accountDate(account.firebaseUser.metadata.creationTime)}</dd></div>}

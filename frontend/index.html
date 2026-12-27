@@ -14,24 +14,60 @@
     <title>TaskPilot AI</title>
     <script>
       window.OneSignalDeferred = window.OneSignalDeferred || [];
-      window.taskPilotOneSignalReady = new Promise(function (resolve) {
-        window.OneSignalDeferred.push(async function (OneSignal) {
-          try {
-            await OneSignal.init({
-              appId: "c3c4f20c-2e52-4e29-b608-ff78b8b6d8da",
-              serviceWorkerPath: "/OneSignalSDKWorker.js",
-              serviceWorkerParam: { scope: "/" },
-              promptOptions: { slidedown: { prompts: [{ type: "push", autoPrompt: false }] } }
+      (function () {
+        var pending = null;
+        var client = null;
+        var sdkFailed = false;
+        function loadSdk() {
+          var script = document.createElement('script');
+          script.src = 'https://cdn.onesignal.com/sdks/web/v16/OneSignalSDK.page.js';
+          script.async = true;
+          script.onerror = function () {
+            sdkFailed = true;
+            window.dispatchEvent(new Event('taskpilot-onesignal-load-error'));
+          };
+          document.head.appendChild(script);
+        }
+        window.taskPilotInitOneSignal = function () {
+          if (client) return Promise.resolve(client);
+          if (pending) return pending;
+          if (sdkFailed) { sdkFailed = false; loadSdk(); }
+          pending = new Promise(function (resolve, reject) {
+            var expired = false;
+            function fail() {
+              if (expired) return;
+              expired = true;
+              clearTimeout(timer);
+              window.removeEventListener('taskpilot-onesignal-load-error', fail);
+              reject(new Error('Push service could not load. Check your connection and retry.'));
+            }
+            var timer = setTimeout(fail, 15000);
+            window.addEventListener('taskpilot-onesignal-load-error', fail);
+            window.OneSignalDeferred.push(async function (OneSignal) {
+              if (expired) return;
+              clearTimeout(timer);
+              window.removeEventListener('taskpilot-onesignal-load-error', fail);
+              try {
+                await OneSignal.init({
+                  appId: 'c3c4f20c-2e52-4e29-b608-ff78b8b6d8da',
+                  serviceWorkerPath: '/OneSignalSDKWorker.js',
+                  serviceWorkerParam: { scope: '/' },
+                  promptOptions: { slidedown: { prompts: [{ type: 'push', autoPrompt: false }] } }
+                });
+                client = OneSignal;
+                resolve(client);
+              } catch (error) {
+                reject(new Error('Push service could not initialize. Check the OneSignal site URL for this deployment and retry.'));
+              }
             });
-            resolve(OneSignal);
-          } catch (error) {
-            resolve(null);
-          }
-        });
-      });
+          }).catch(function (error) { pending = null; throw error; });
+          return pending;
+        };
+        loadSdk();
+        window.taskPilotInitOneSignal().catch(function () {});
+      })();
     </script>
 
-    <script src="https://cdn.onesignal.com/sdks/web/v16/OneSignalSDK.page.js" async></script>
     <script>
       (function () {
         try {
