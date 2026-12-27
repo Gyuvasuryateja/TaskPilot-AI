@@ -9,7 +9,7 @@ type AccountDetails = {
   displayName: string | null
   email: string | null
   kind?: 'local' | 'guest'
-  firebaseUser?: { metadata: { creationTime?: string; lastSignInTime?: string }; emailVerified: boolean }
+  firebaseUser?: { metadata?: { creationTime?: string; lastSignInTime?: string }; emailVerified: boolean }
 }
 
 function accountDate(value?: string) {
@@ -18,7 +18,20 @@ function accountDate(value?: string) {
   return Number.isNaN(date.getTime()) ? 'Unavailable' : date.toLocaleString()
 }
 
-export function Settings({ account, onSignIn }: { account: AccountDetails; onSignIn: () => void }) {
+class SettingsBoundary extends React.Component<{ children: React.ReactNode }, { failed: boolean }> {
+  state = { failed: false }
+  static getDerivedStateFromError() { return { failed: true } }
+  render() {
+    if (this.state.failed) return <section className="panel key-settings-panel" role="alert">
+      <h2>Settings could not be displayed</h2>
+      <p>Your workspace is still available. Retry loading Settings.</p>
+      <button className="primary" onClick={() => this.setState({ failed: false })}>Retry Settings</button>
+    </section>
+    return this.props.children
+  }
+}
+
+function SettingsContent({ account, onSignIn }: { account: AccountDetails; onSignIn: () => void }) {
   const [status, setStatus] = useState<KeyStatus | null>(null)
   const [key, setKey] = useState('')
   const [busy, setBusy] = useState(false)
@@ -47,8 +60,8 @@ export function Settings({ account, onSignIn }: { account: AccountDetails; onSig
           <div><dt>Username</dt><dd>{account.displayName || (account.email?.endsWith('@taskpilot.local') ? account.email.split('@')[0] : 'Not set')}</dd></div>
           <div><dt>Account type</dt><dd>{account.kind === 'local' ? 'TaskPilot account' : 'Firebase account'}</dd></div>
           {account.email && !account.email.endsWith('@taskpilot.local') && <div><dt>Email</dt><dd>{account.email}</dd></div>}
-          {account.firebaseUser?.metadata.creationTime && <div><dt>Created</dt><dd>{accountDate(account.firebaseUser.metadata.creationTime)}</dd></div>}
-          {account.firebaseUser?.metadata.lastSignInTime && <div><dt>Last sign-in</dt><dd>{accountDate(account.firebaseUser.metadata.lastSignInTime)}</dd></div>}
+          {account.firebaseUser?.metadata?.creationTime && <div><dt>Created</dt><dd>{accountDate(account.firebaseUser.metadata?.creationTime)}</dd></div>}
+          {account.firebaseUser?.metadata?.lastSignInTime && <div><dt>Last sign-in</dt><dd>{accountDate(account.firebaseUser.metadata?.lastSignInTime)}</dd></div>}
         </dl>}
     </section>
     <PushNotificationSettings />
@@ -70,4 +83,8 @@ export function Settings({ account, onSignIn }: { account: AccountDetails; onSig
       <div className="key-security-note"><ShieldCheck size={17} /><span>Encrypted with a backend-only secret. Your key is scoped to your signed-in TaskPilot account; guest workspaces cannot read it.</span></div>
     </section>}
   </>
+}
+
+export function Settings(props: { account: AccountDetails; onSignIn: () => void }) {
+  return <SettingsBoundary><SettingsContent {...props} /></SettingsBoundary>
 }
