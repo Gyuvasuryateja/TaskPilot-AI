@@ -540,6 +540,10 @@ def schedule_all():
             process_user(doc.id, doc.to_dict().get("timezone", "Asia/Kolkata"))
         except Exception:
             log.exception("Scheduled processing failed for a workspace")
+        try:
+            research_tick(doc.id, user_ref, LANGUAGE_NAMES)
+        except Exception:
+            log.exception("Research scheduling failed for a workspace")
 
 
 def prune_firebase_jobs():
@@ -1325,3 +1329,6 @@ app.include_router(create_digital_twin_router(user, user_ref, tasks, sarvam, rec
 
 from cowork_mcp import create_cowork_router
 app.include_router(create_cowork_router(user, firebase, user_ref, tasks, TaskInput, TaskPatch, save_task, update_task))
+
+from research_reports import create_research_router, research_tick
+app.include_router(create_research_router(signed_in_user, user_ref, LANGUAGE_NAMES))

@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { EmailAuthProvider, onAuthStateChanged, signInWithEmailAndPassword, createUserWithEmailAndPassword, reauthenticateWithCredential, signOut, updateEmail, updateProfile, type User } from 'firebase/auth'
-import { Activity, ArrowDownRight, ArrowRight, AudioLines, BarChart3, Bell, CalendarDays, Check, CheckCircle2, ChevronDown, ChevronRight, Circle, Clock3, Flame, Home, LayoutDashboard, ListChecks, LogOut, Mic, Moon, Orbit, Plus, RotateCcw, Send, MessageSquareText, Sun, Target, Timer, Volume2, X, ClipboardCheck, BookOpen, Globe, Clapperboard, Settings as SettingsIcon } from 'lucide-react'
+import { Activity, ArrowDownRight, ArrowRight, AudioLines, BarChart3, Bell, CalendarDays, Check, CheckCircle2, ChevronDown, ChevronRight, Circle, Clock3, Flame, Home, LayoutDashboard, ListChecks, LogOut, Mic, Moon, Orbit, Plus, RotateCcw, Send, MessageSquareText, Sun, Target, Timer, Volume2, X, ClipboardCheck, BookOpen, Globe, Clapperboard, FileSearch, Settings as SettingsIcon } from 'lucide-react'
 import { auth, configured, clearLocalSession, ensureGuestId, guestCache, hydrateGuest, importGuestWorkspace, publicRequest, request, resetGuestWorkspace, setGuestWorkspace, setLocalSession, setUserWorkspace, streamRequest, type Task, type FocusLog, type AgentReply } from './api'
 import './style.css'
 import './workspace.css'
@@ -18,10 +18,12 @@ import { VoiceAgentControl } from './VoiceAgentControl'
 import { CoworkCommandCenter } from './CoworkCommandCenter'
 import { DigitalTwin } from './DigitalTwin'
 import { Settings } from './Settings'
+import { ResearchReports } from './ResearchReports'
+import './research.css'
 import { WelcomeSite } from './WelcomeSite'
 import { AmbientGlow, ConfettiLayer, CountUp, TiltFrame, fireConfetti, handleSpotlightMove } from './Effects'
 
-type Page = 'Overview' | 'Tasks' | 'Analytics' | 'Settings' | 'Digital Twin' | 'AI agent' | 'Voice assistant' | 'Book Assistant' | 'Website Assistant' | 'Study media'
+type Page = 'Research reports' | 'Overview' | 'Tasks' | 'Analytics' | 'Settings' | 'Digital Twin' | 'AI agent' | 'Voice assistant' | 'Book Assistant' | 'Website Assistant' | 'Study media'
 const languages = [
   ['en-IN', 'English'], ['bn-IN', 'Bengali · বাংলা'], ['gu-IN', 'Gujarati · ગુજરાતી'],
   ['hi-IN', 'Hindi · हिन्दी'], ['kn-IN', 'Kannada · ಕನ್ನಡ'], ['ml-IN', 'Malayalam · മലയാളം'],
@@ -34,14 +36,15 @@ const nav = [
   { name: 'Analytics' as Page, icon: BarChart3 },
   { name: 'Digital Twin' as Page, icon: Orbit },
   { name: 'Settings' as Page, icon: SettingsIcon },
+  { name: 'Research reports' as Page, icon: FileSearch },
   { name: 'AI agent' as Page, icon: MessageSquareText },
   { name: 'Voice assistant' as Page, icon: AudioLines },
   { name: 'Book Assistant' as Page, icon: BookOpen },
   { name: 'Website Assistant' as Page, icon: Globe },
   { name: 'Study media' as Page, icon: Clapperboard },
 ]
-const workspaceNav = nav.slice(0, 4)
-const assistantNav = nav.slice(4)
+const workspaceNav = nav.slice(0, 6)
+const assistantNav = nav.slice(6)
 const day = (v: string | Date) => new Date(v).toLocaleDateString()
 const dateText = (v: string | null) => v ? new Date(v).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : 'Unscheduled'
 const zone = Intl.DateTimeFormat().resolvedOptions().timeZone
@@ -721,6 +724,7 @@ function Workspace({ user, mode, guestId, initialPage, theme, onToggleTheme, onO
         </section></>}
       {page === 'Digital Twin' && <DigitalTwin timezone={zone} />}
       {page === 'Settings' && <Settings />}
+      {page === 'Research reports' && <ResearchReports timezone={zone} language={lang} guest={mode === 'guest'} onSignIn={onOpenAuth} />}
       {page === 'Analytics' && <Analytics tasks={tasks} logs={logs} streak={streak} />}
       </div>
     </div></main>

@@ -153,6 +153,12 @@ human review. The report's character error rate measures the combined speech rou
 it cannot identify which model caused a difference. Listen before submitting beta feedback.
 The recorded run is in `backend/bulbul-beta-report.json` in the repository.
 
+## Research reports
+
+Sign in and open **Research reports**. Enter a topic and choose **Research now** or a daily time and **Schedule daily**. TaskPilot starts a Sarvam Managed Agent research turn, checks its status, saves the report and provider citations to the account, and offers a Markdown download. Reports without provider citations are marked for review. Pause, resume or delete daily schedules from the same page.
+
+Set `SARVAM_MANAGED_AGENT_ID` to the deployed agent with web search enabled. The backend uses `SARVAM_MANAGED_AGENTS_API_KEY` if configured, otherwise `SARVAM_API_KEY`. The GitHub recurring workflow uses the existing Firebase and Sarvam secrets. If the managed key differs, add `SARVAM_MANAGED_AGENTS_API_KEY` as a repository secret and set `SARVAM_MANAGED_AGENT_ID` as a repository variable if your agent differs from the ID in the workflow. The hosted scheduler checks every five minutes with a fifteen-minute catch-up window. Research consumes Sarvam usage.
+
 ## Personal Sarvam key
 
 Signed-in users can open **Settings** and save a personal Sarvam key. The backend validates it with one short EmbeddingGemma 2 request (this can consume usage), encrypts it using `TASKPILOT_SECRET_ENCRYPTION_KEY`, and stores only the ciphertext under that user's account. The plaintext is never returned to the browser. Supported Sarvam API calls and Token Factory embeddings use that user key; the existing server key remains the fallback for users without a saved key and for guest workspaces. Managed Agents and Voice Agents may require their own service credentials. Key validation proves embedding access only, not access to every model or beta product.
