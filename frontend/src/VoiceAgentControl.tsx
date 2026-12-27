@@ -32,10 +32,17 @@ class StableBrowserAudioInterface extends BrowserAudioInterface {
   private scheduledUntilMs = 0
   private drainQueue = Promise.resolve()
   private playbackStarted = false
+  private onStartError?: (cause: unknown) => void
+
+  constructor(onStartError?: (cause: unknown) => void) {
+    super(16000)
+    this.onStartError = onStartError
+  }
 
   override async start(inputCallback: (audioData: Uint8Array, frameCount: number) => Promise<void>) {
     this.resetPlaybackBuffer()
-    await super.start(inputCallback)
+    try { await super.start(inputCallback) }
+    catch (cause) { this.onStartError?.(cause); throw cause }
   }
 
   override output(audio: Uint8Array, sampleRate = 16000): Promise<void> {
@@ -163,6 +170,22 @@ export function VoiceAgentControl({ language, userId }: { language: string; user
     setLines([])
     try {
       const actorHeaders = await getActorHeaders()
+      const audioInterface = new StableBrowserAudioInterface(cause => {
+        sessionReadyRef.current = false
+        clearIdleTimer()
+        const detail = cause instanceof DOMException && cause.name === 'NotAllowedError'
+          ? 'Microphone permission was denied. Allow microphone access for this site, then try again.'
+          : cause instanceof DOMException && cause.name === 'NotFoundError'
+            ? 'No microphone was found. Connect a microphone, then try again.'
+            : cause instanceof DOMException && cause.name === 'NotReadableError'
+              ? 'The microphone is busy in another app or browser tab. Close it and try again.'
+              : cause instanceof Error ? cause.message : 'Could not start microphone capture.'
+        setError(detail)
+        setState(AgentState.ERROR)
+        const failed = agentRef.current
+        agentRef.current = null
+        if (failed) void failed.stop().catch(() => undefined)
+      })
       const sdk = new ConversationAgent({
         apiKey: '',
         baseUrl: voiceAgentProxyBase,
@@ -178,15 +201,31 @@ export function VoiceAgentControl({ language, userId }: { language: string; user
           output_sample_rate: 16000,
           initial_language_name: languageName(language) as InteractionConfig['initial_language_name'],
         },
-        audioInterface: new StableBrowserAudioInterface(),
+        audioInterface,
         stateCallback: next => {
           setState(next)
-          resetIdleTimer()
+          if (next === AgentState.ERROR) {
+            sessionReadyRef.current = false
+            clearIdleTimer()
+            setError(current => current || 'The voice connection ended unexpectedly. Start a new session to reconnect.')
+            const failed = agentRef.current
+            agentRef.current = null
+            if (failed) void failed.stop().catch(() => undefined)
+          } else if (next === AgentState.IDLE && sessionReadyRef.current) {
+            sessionReadyRef.current = false
+            clearIdleTimer()
+            const ended = agentRef.current
+            agentRef.current = null
+            if (ended) void ended.stop().catch(() => undefined)
+          } else {
+            resetIdleTimer()
+          }
         },
         transcriptCallback: async (message: ServerTranscriptMsg) => {
-          setLines(current => [...current.slice(-7), { role: message.role, content: message.content }])
+          const role = ['bot', 'assistant', 'agent'].includes(String(message.role).toLowerCase()) ? 'assistant' : 'user'
+          setLines(current => [...current.slice(-7), { role, content: message.content }])
           resetIdleTimer()
-          window.dispatchEvent(new CustomEvent('taskpilot:voice-transcript', { detail: { role: message.role, content: message.content } }))
+          window.dispatchEvent(new CustomEvent('taskpilot:voice-transcript', { detail: { role, content: message.content } }))
         },
       })
       agentRef.current = sdk
@@ -200,7 +239,7 @@ export function VoiceAgentControl({ language, userId }: { language: string; user
       sessionReadyRef.current = false
       clearIdleTimer()
       const message = cause instanceof Error ? cause.message : 'Could not start the voice agent.'
-      setError(message.replace(/X-API-Key[^\s]*/gi, ''))
+      setError(current => current || message.replace(/X-API-Key[^\s]*/gi, ''))
       const failed = agentRef.current
       agentRef.current = null
       if (failed) await failed.stop().catch(() => undefined)
@@ -251,7 +290,7 @@ export function VoiceAgentControl({ language, userId }: { language: string; user
       const recognizer = new Recognition()
       recognizer.continuous = true
       recognizer.interimResults = true
-      recognizer.lang = language === 'en-IN' ? 'en-IN' : language
+      recognizer.lang = 'en-IN'
       recognizer.onresult = event => {
         const transcript = Array.from({ length: event.results.length - event.resultIndex }, (_, index) => {
           const result = event.results[event.resultIndex + index]

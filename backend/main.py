@@ -81,7 +81,7 @@ async def lifespan(app):
 app = FastAPI(title="TaskPilot AI", version="1.0.0", lifespan=lifespan)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=os.getenv("FRONTEND_ORIGIN", "http://localhost:5173").split(","),
+    allow_origins=os.getenv("FRONTEND_ORIGIN", "http://localhost:5173,http://localhost:5174").split(","),
     allow_methods=["GET", "POST", "PATCH", "DELETE"],
     allow_headers=["Authorization", "Content-Type", "X-API-Key", "X-Guest-Id"],
 )
