@@ -1,10 +1,15 @@
 import asyncio
+import hashlib
+import hmac
 import json
 import logging
 import os
 import re
+import secrets
+import sqlite3
 import tempfile
 import time
+from collections import defaultdict, deque
 from datetime import datetime, timedelta, timezone
 from contextlib import asynccontextmanager, suppress
 from functools import lru_cache
@@ -17,12 +22,13 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import firebase_admin
 from dotenv import load_dotenv
-from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, UploadFile
+from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from firebase_admin import auth, credentials, firestore
 from pydantic import BaseModel, Field, ValidationError
 from sarvamai import SarvamAI
+from actor_storage import ActorStore, actor_collection, actor_document
 
 load_dotenv(Path(__file__).with_name(".env"))
 load_dotenv(Path(__file__).resolve().parent.parent / ".env")
@@ -43,9 +49,21 @@ SCRIPT_RANGES = {
 
 async def scheduler():
     while True:
+        actor_store.prune_guests(time.time())
+        actor_store.prune_expired_jobs(now() - timedelta(minutes=30))
+        cutoff = time.time()
+        for token, (_, expires) in list(local_sessions.items()):
+            if expires <= cutoff:
+                local_sessions.pop(token, None)
+        for key, bucket in list(rate_buckets.items()):
+            while bucket and time.monotonic() - bucket[0] >= 60:
+                bucket.popleft()
+            if not bucket:
+                rate_buckets.pop(key, None)
         if os.getenv("FIREBASE_PROJECT_ID"):
             try:
                 await asyncio.to_thread(schedule_all)
+                await asyncio.to_thread(prune_firebase_jobs)
             except Exception:
                 log.exception("Scheduled processing failed")
         await asyncio.sleep(60)
@@ -65,8 +83,13 @@ app.add_middleware(
     CORSMiddleware,
     allow_origins=os.getenv("FRONTEND_ORIGIN", "http://localhost:5173").split(","),
     allow_methods=["GET", "POST", "PATCH", "DELETE"],
-    allow_headers=["Authorization", "Content-Type", "X-API-Key"],
+    allow_headers=["Authorization", "Content-Type", "X-API-Key", "X-Guest-Id"],
 )
+
+STORE_PATH = Path(os.getenv("TASKPILOT_LOCAL_DB_PATH", Path(__file__).with_name("taskpilot_local.sqlite3")))
+actor_store = ActorStore(STORE_PATH)
+local_sessions: dict[str, tuple[str, float]] = {}
+rate_buckets: dict[str, deque] = defaultdict(deque)
 
 
 @lru_cache
@@ -78,21 +101,97 @@ def firebase():
     return firestore.client()
 
 
-def user(authorization: str = Header(default="")):
-    if not authorization.startswith("Bearer "):
-        raise HTTPException(401, "Sign in required")
-    try:
-        firebase()
-        return auth.verify_id_token(authorization[7:])["uid"]
-    except Exception:
-        raise HTTPException(401, "Invalid or expired session") from None
+def client_ip(request: Request) -> str:
+    forwarded = request.headers.get("x-forwarded-for", "")
+    if forwarded:
+        return forwarded.split(",")[-1].strip()[:64] or "unknown"
+    return request.client.host if request.client else "unknown"
+
+
+def _rate_hit(key: str, limit: int, period: int = 60):
+    current = time.monotonic()
+    bucket = rate_buckets[key]
+    while bucket and current - bucket[0] >= period:
+        bucket.popleft()
+    if len(bucket) >= limit:
+        wait_seconds = max(1, int(period - (current - bucket[0])))
+        raise HTTPException(429, "You have reached the request limit. Please wait a little and try again.", headers={"Retry-After": str(wait_seconds)})
+    bucket.append(current)
+
+
+def _rate_actor(request: Request, uid: str):
+    path = request.url.path
+    guest = uid.startswith("guest_")
+    special = path in {"/api/hydrate", "/api/import-guest", "/api/guest-data"}
+    ai = any(path.startswith(prefix) for prefix in (
+        "/agent", "/work/", "/voice-agent/", "/transcribe", "/speak", "/translate", "/dictate", "/document-intake", "/dubbing", "/website", "/books", "/youtube",
+    ))
+    if special:
+        category, actor_limit, ip_limit = "special", 15, 30
+    elif ai:
+        category = "ai"
+        actor_limit, ip_limit = (20, 40) if guest else (40, 80)
+    else:
+        category, actor_limit, ip_limit = "api", 120, 240
+    _rate_hit(f"actor:{uid}:{category}", actor_limit)
+    _rate_hit(f"ip:{client_ip(request)}:{category}", ip_limit)
+
+
+def user(
+    request: Request,
+    authorization: str = Header(default=""),
+    guest_id: str = Header(default="", alias="X-Guest-Id"),
+):
+    uid = ""
+    if authorization.startswith("Bearer "):
+        token = authorization[7:].strip()
+        if os.getenv("FIREBASE_PROJECT_ID"):
+            try:
+                firebase()
+                uid = auth.verify_id_token(token)["uid"]
+            except Exception:
+                raise HTTPException(401, "Invalid or expired session") from None
+        else:
+            session = local_sessions.get(token)
+            if session and session[1] > time.time():
+                uid = session[0]
+            else:
+                local_sessions.pop(token, None)
+                raise HTTPException(401, "Invalid or expired session")
+    elif guest_id:
+        if not re.fullmatch(r"[a-f0-9-]{16,64}", guest_id, re.IGNORECASE):
+            raise HTTPException(401, "Invalid guest workspace ID")
+        uid = "guest_" + guest_id.lower()
+        actor_store.guest_seen[uid] = time.time()
+    else:
+        raise HTTPException(401, 'Sign in or use a guest workspace ID.')
+    request.state.actor_uid = uid
+    request.state.is_guest = uid.startswith("guest_")
+    _rate_actor(request, uid)
+    return uid
+
+
+def signed_in_user(uid=Depends(user)):
+    if uid.startswith("guest_"):
+        raise HTTPException(401, "Sign in to use this feature.")
+    return uid
+
+
+def guest_user(uid=Depends(user)):
+    if not uid.startswith("guest_"):
+        raise HTTPException(403, "This endpoint is only available to a guest workspace.")
+    return uid
 
 
 def tasks(uid):
+    if uid.startswith(("guest_", "local_")):
+        return actor_collection(actor_store, uid, f"users/{uid}/tasks")
     return firebase().collection("users").document(uid).collection("tasks")
 
 
 def user_ref(uid):
+    if uid.startswith(("guest_", "local_")):
+        return actor_document(actor_store, uid, f"users/{uid}")
     return firebase().collection("users").document(uid)
 
 
@@ -137,6 +236,150 @@ class TaskPatch(BaseModel):
     steps_done: list[int] | None = None
 
 
+class LocalAuthInput(BaseModel):
+    action: Literal["login", "register"]
+    username: str = Field(min_length=7, max_length=25, pattern=r"^[a-z0-9_]+$")
+    password: str = Field(min_length=6, max_length=128)
+
+
+class GuestHydrateInput(BaseModel):
+    timezone: str = "Asia/Kolkata"
+    tasks: list[dict] = Field(default_factory=list, max_length=200)
+    focus: list[dict] = Field(default_factory=list, max_length=500)
+
+
+class GuestImportInput(GuestHydrateInput):
+    guest_id: str = Field(min_length=16, max_length=64, pattern=r"^[a-fA-F0-9-]+$")
+
+
+@app.get("/api/config")
+def client_config():
+    return {"guestMode": True, "firebaseConfigured": bool(os.getenv("FIREBASE_PROJECT_ID"))}
+
+
+@app.post("/api/local-auth")
+def local_auth(data: LocalAuthInput, request: Request):
+    if os.getenv("FIREBASE_PROJECT_ID"):
+        raise HTTPException(403, "Local sign-in is disabled because Firebase Authentication is configured.")
+    _rate_hit(f"local-auth-ip:{client_ip(request)}", 12)
+    username = data.username.strip().lower()
+    if not re.fullmatch(r"[a-z0-9_]{7,25}", username):
+        raise HTTPException(422, "Enter the complete username, including its four-character suffix.")
+    account = actor_store.local_account(username)
+    if data.action == "register":
+        if account:
+            raise HTTPException(409, "That username is already in use. Please try again.")
+        salt = secrets.token_bytes(16)
+        digest = hashlib.scrypt(data.password.encode("utf-8"), salt=salt, n=2**14, r=8, p=1, dklen=32)
+        try:
+            uid = actor_store.create_local_account(username, salt, digest, now().isoformat())
+        except sqlite3.IntegrityError:
+            raise HTTPException(409, "That username is already in use. Please try again.") from None
+        actor_store.set(uid, f"users/{uid}", {"display_name": username, "created": now()})
+    else:
+        if not account:
+            raise HTTPException(401, "Username or password is incorrect.")
+        candidate = hashlib.scrypt(data.password.encode("utf-8"), salt=account["salt"], n=2**14, r=8, p=1, dklen=32)
+        if not hmac.compare_digest(candidate, account["digest"]):
+            raise HTTPException(401, "Username or password is incorrect.")
+        uid = account["uid"]
+    token = secrets.token_urlsafe(36)
+    local_sessions[token] = (uid, time.time() + 60 * 60 * 24 * 7)
+    return {"token": token, "uid": uid, "username": username, "displayName": username}
+
+
+@app.post("/api/local-logout")
+def local_logout(authorization: str = Header(default="")):
+    if authorization.startswith("Bearer "):
+        local_sessions.pop(authorization[7:].strip(), None)
+    return {"ok": True}
+
+
+def _guest_snapshot(guest_uid: str, submitted_tasks: list[dict], submitted_focus: list[dict]):
+    server_tasks = actor_collection(actor_store, guest_uid, f"users/{guest_uid}/tasks").stream()
+    server_focus = actor_collection(actor_store, guest_uid, f"users/{guest_uid}/focus").stream()
+    return ([serialize(item.to_dict()) | {"id": item.id} for item in server_tasks] or submitted_tasks,
+            [serialize(item.to_dict()) | {"id": item.id} for item in server_focus] or submitted_focus)
+
+
+def _restore_guest(uid: str, data: GuestHydrateInput):
+    try:
+        ZoneInfo(data.timezone)
+    except (ValueError, ZoneInfoNotFoundError):
+        raise HTTPException(422, "Unknown timezone") from None
+    task_collection = tasks(uid)
+    focus_collection = user_ref(uid).collection("focus")
+    if task_collection.stream() or focus_collection.stream():
+        return {"restored": False, "tasks": len(task_collection.stream()), "focus": len(focus_collection.stream())}
+    for raw in data.tasks[:200]:
+        try:
+            accepted = TaskInput.model_validate({key: raw.get(key) for key in ("title", "priority", "due", "scheduled", "steps") if key in raw})
+            task_id = raw.get("id") if isinstance(raw.get("id"), str) and re.fullmatch(r"[A-Za-z0-9]{1,80}", raw["id"]) else secrets.token_hex(12)
+            body = create_task(accepted)
+            body["status"] = raw.get("status") if raw.get("status") in {"pending", "completed"} else "pending"
+            body["steps_done"] = [i for i in raw.get("steps_done", []) if isinstance(i, int) and 0 <= i < len(body["steps"])][:30]
+            body["created"] = parse_date(raw.get("created")) or now()
+            body["completed"] = parse_date(raw.get("completed")) if body["status"] == "completed" else None
+            body["reschedules"] = min(10000, max(0, int(raw.get("reschedules", 0))))
+            task_collection.document(task_id).set(body)
+        except (ValidationError, TypeError, ValueError, OverflowError):
+            continue
+    for raw in data.focus[:500]:
+        try:
+            seconds = int(raw.get("seconds", 0))
+            if seconds < 1 or seconds > 86400:
+                continue
+            focus_collection.add({"seconds": seconds, "created": parse_date(raw.get("created")) or now(), "task_id": None})
+        except (TypeError, ValueError, OverflowError):
+            continue
+    user_ref(uid).set({"timezone": data.timezone}, merge=True)
+    return {"restored": True, "tasks": len(task_collection.stream()), "focus": len(focus_collection.stream())}
+
+
+@app.post("/api/hydrate")
+def hydrate_guest(data: GuestHydrateInput, uid=Depends(guest_user)):
+    return _restore_guest(uid, data)
+
+
+@app.delete("/api/guest-data")
+def delete_guest_data(uid=Depends(guest_user)):
+    guest_id = uid.removeprefix("guest_")
+    actor_store.clear_guest(guest_id)
+    return {"ok": True}
+
+
+@app.post("/api/import-guest")
+def import_guest(data: GuestImportInput, uid=Depends(signed_in_user)):
+    guest_uid = "guest_" + data.guest_id.lower()
+    guest_tasks, guest_focus = _guest_snapshot(guest_uid, data.tasks[:200], data.focus[:500])
+    target_tasks = tasks(uid)
+    task_count = 0
+    for raw in guest_tasks[:200]:
+        try:
+            accepted = TaskInput.model_validate({key: raw.get(key) for key in ("title", "priority", "due", "scheduled", "steps") if key in raw})
+            body = create_task(accepted)
+            body["status"] = raw.get("status") if raw.get("status") in {"pending", "completed"} else "pending"
+            body["steps_done"] = [i for i in raw.get("steps_done", []) if isinstance(i, int) and 0 <= i < len(body["steps"])][:30]
+            body["created"] = parse_date(raw.get("created")) or now()
+            body["completed"] = parse_date(raw.get("completed")) if body["status"] == "completed" else None
+            target_tasks.document().set(body)
+            task_count += 1
+        except (ValidationError, TypeError, ValueError, OverflowError):
+            continue
+    target_focus = user_ref(uid).collection("focus")
+    focus_count = 0
+    for raw in guest_focus[:500]:
+        try:
+            seconds = int(raw.get("seconds", 0))
+            if not 1 <= seconds <= 86400:
+                continue
+            target_focus.add({"seconds": seconds, "created": parse_date(raw.get("created")) or now(), "task_id": None})
+            focus_count += 1
+        except (TypeError, ValueError, OverflowError):
+            continue
+    return {"imported_tasks": task_count, "imported_focus": focus_count}
+
+
 def create_task(data: TaskInput):
     title = data.title.strip()
     if not title:
@@ -164,6 +407,10 @@ def next_focus_slot(start, occupied, tz):
 
 
 def save_task(uid, data):
+    try:
+        actor_store.ensure_guest_capacity(uid, f"users/{uid}/tasks", 200)
+    except ValueError as exc:
+        raise HTTPException(429, str(exc)) from None
     if not data.scheduled:
         profile = user_ref(uid).get()
         tz = ZoneInfo((profile.to_dict() or {}).get("timezone", "Asia/Kolkata"))
@@ -218,6 +465,19 @@ def schedule_all():
             process_user(doc.id, doc.to_dict().get("timezone", "Asia/Kolkata"))
         except Exception:
             log.exception("Scheduled processing failed for a workspace")
+
+
+def prune_firebase_jobs():
+    cutoff = now() - timedelta(minutes=30)
+    for user_doc in firebase().collection("users").stream():
+        for collection_name in ("website_jobs", "document_jobs", "dubbing_jobs"):
+            try:
+                for job in user_doc.reference.collection(collection_name).stream():
+                    created = (job.to_dict() or {}).get("created")
+                    if created and created < cutoff:
+                        job.reference.delete()
+            except Exception:
+                log.exception("Could not prune expired %s for a workspace", collection_name)
 
 
 def process_agent_schedules(uid):
@@ -751,6 +1011,10 @@ class FocusInput(BaseModel):
 def focus(data: FocusInput, uid=Depends(user)):
     if data.task_id and (not data.task_id.isalnum() or not tasks(uid).document(data.task_id).get().exists):
         raise HTTPException(422, "Unknown task")
+    try:
+        actor_store.ensure_guest_capacity(uid, f"users/{uid}/focus", 500)
+    except ValueError as exc:
+        raise HTTPException(429, str(exc)) from None
     user_ref(uid).collection("focus").add({"seconds": data.seconds, "created": now(), "task_id": data.task_id})
     return {"ok": True}
 

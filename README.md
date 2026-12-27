@@ -41,9 +41,9 @@ TaskPilot also exposes an optional authenticated MCP connector for Sarvam Cowork
 
 ## Prerequisites
 
-Python 3.11 or newer, Node.js 20 or newer, a Sarvam API key and a Firebase project are required. Sarvam requests may consume credits.
+Python 3.11 or newer, Node.js 20 or newer and a Sarvam API key are required for AI features. Firebase is optional: with Firebase configured, account workspaces use Firebase Authentication and Firestore; without it, username accounts use server-side scrypt password hashes and SQLite workspace storage. Visitors can always choose a browser-scoped guest workspace. Sarvam requests may consume credits.
 
-In the Firebase console, enable Email/Password under Authentication and create a Firestore database. Register a web app and copy its configuration. Obtain a service account JSON for the backend using the Firebase console. Keep the JSON and Sarvam key out of Git. The backend accesses Firestore with the Admin SDK. Do not enable public database access. TaskPilot's sign-in screen uses usernames and passwords; Firebase Email/Password remains enabled behind the scenes. Each signup appends `_` plus four random lowercase letters or digits to the chosen username and shows the full username to save for later sign-ins. Existing signed-in accounts can set a username in the workspace before their next sign-in.
+To use Firebase accounts, enable Email/Password under Authentication, create a Firestore database, register a web app and obtain a service account for the backend. Keep the JSON and Sarvam key out of Git. The backend accesses Firestore with the Admin SDK; do not enable public database access. Each signup appends `_` plus four random lowercase letters or digits to the chosen username and shows the full username to save for later sign-ins. If Firebase client/server settings are omitted, TaskPilot falls back to its server-side local account flow. Local passwords are scrypt-hashed; session tokens remain in browser memory and local account/workspace records use SQLite. Set `TASKPILOT_LOCAL_DB_PATH` to a persistent disk path on a host with a mounted persistent disk if local accounts must survive host replacement or redeployment.
 
 ## Local setup
 
@@ -56,7 +56,7 @@ python -m venv .venv
 Copy-Item .env.example .env
 ```
 
-Fill in `backend/.env` with `SARVAM_API_KEY`, `SARVAM_MANAGED_AGENT_ID`, `SARVAM_VOICE_AGENT_API_KEY`, `FIREBASE_PROJECT_ID`, and `FIREBASE_CREDENTIALS_JSON`. The Managed Agents integration accepts `SARVAM_MANAGED_AGENTS_API_KEY` when it is a separate credential; otherwise it uses `SARVAM_API_KEY`. The Voice Agents key is separate: use the key from Voice Agents → Settings → API Key for live sessions. The service account JSON is one line. Alternatively, use Google Application Default Credentials with permission to access Firebase. Set `FRONTEND_ORIGIN=http://localhost:5173`.
+Fill in `backend/.env` with `SARVAM_API_KEY`, `SARVAM_MANAGED_AGENT_ID`, and `SARVAM_VOICE_AGENT_API_KEY`. Add `FIREBASE_PROJECT_ID` and `FIREBASE_CREDENTIALS_JSON` only when using Firebase accounts. The Managed Agents integration accepts `SARVAM_MANAGED_AGENTS_API_KEY` when it is a separate credential; otherwise it uses `SARVAM_API_KEY`. The Voice Agents key is separate: use the key from Voice Agents → Settings → API Key for live sessions. The service account JSON is one line. Alternatively, use Google Application Default Credentials with permission to access Firebase. Set `FRONTEND_ORIGIN=http://localhost:5173,http://localhost:5174` for local development. `TASKPILOT_LOCAL_DB_PATH` optionally selects the SQLite file used by local accounts.
 
 The TaskPilot Managed Agent lead and inline specialist definitions are provisioned by `python backend/provision_work_agent.py`. It creates or updates and deploys the real agent in your Sarvam account. Set the returned agent ID as `SARVAM_MANAGED_AGENT_ID`. Do not place any Sarvam key in Vite or another browser environment variable.
 
@@ -73,7 +73,7 @@ npm ci
 npm run dev
 ```
 
-Set the `VITE_FIREBASE_*` values in `frontend/.env` from the Firebase web app configuration and `VITE_API_URL=http://localhost:8000`. Restart Vite after editing environment variables. Open http://localhost:5173 and create an account. Microphone recording requires localhost or HTTPS and browser permission.
+Set `VITE_API_URL=http://localhost:8000`. If using Firebase accounts, also set the `VITE_FIREBASE_*` values from the Firebase web app configuration; leave them unset to use local username/password accounts. Restart Vite after editing environment variables. Open http://localhost:5173, choose **Try as guest** for immediate access, or **Sign in** to create/use an account. Guest tasks and focus logs stay isolated and are mirrored in this browser; account data is separate unless you choose to import it. Microphone recording requires localhost or HTTPS and browser permission.
 
 ## Using the agent
 

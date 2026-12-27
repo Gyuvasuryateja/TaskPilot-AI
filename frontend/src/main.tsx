@@ -1,8 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { EmailAuthProvider, onAuthStateChanged, signInWithEmailAndPassword, createUserWithEmailAndPassword, reauthenticateWithCredential, signOut, updateEmail, updateProfile, type User } from 'firebase/auth'
-import { Activity, ArrowDownRight, ArrowRight, AudioLines, BarChart3, Bell, CalendarDays, Check, CheckCircle2, ChevronDown, ChevronRight, Circle, Clock3, Flame, LayoutDashboard, ListChecks, LogOut, Mic, Moon, Pause, Play, Plus, RotateCcw, Send, MessageSquareText, Sun, Target, Timer, Volume2, X, ClipboardCheck, BookOpen, Globe, Clapperboard } from 'lucide-react'
-import { auth, configured, request, streamRequest, type Task, type FocusLog, type AgentReply } from './api'
+import { Activity, ArrowDownRight, ArrowRight, AudioLines, BarChart3, Bell, CalendarDays, Check, CheckCircle2, ChevronDown, ChevronRight, Circle, Clock3, Flame, Home, LayoutDashboard, ListChecks, LogOut, Mic, Moon, Pause, Play, Plus, RotateCcw, Send, MessageSquareText, Sun, Target, Timer, Volume2, X, ClipboardCheck, BookOpen, Globe, Clapperboard } from 'lucide-react'
+import { auth, configured, clearLocalSession, ensureGuestId, guestCache, hydrateGuest, importGuestWorkspace, publicRequest, request, resetGuestWorkspace, setGuestWorkspace, setLocalSession, setUserWorkspace, streamRequest, type Task, type FocusLog, type AgentReply } from './api'
 import './style.css'
 import './workspace.css'
 import './immersive.css'
@@ -73,7 +73,9 @@ function ReplyText({ text }: { text: string }) {
     ? React.createElement(b.kind, { key: i }, b.lines.map((s, j) => <li key={j}>{inline(s)}</li>))
     : b.kind === 'h' ? <h3 key={i}>{inline(b.lines[0])}</h3> : <p key={i}>{inline(b.lines[0])}</p>)}</div>
 }
-function AuthScreen({ onBack, initialRegister = false, theme, onToggleTheme }: { onBack: () => void; initialRegister?: boolean; theme: 'light' | 'dark'; onToggleTheme: () => void }) {
+type LocalIdentity = { uid: string; displayName: string; email: string; kind: 'local' }
+type WorkspaceIdentity = { uid: string; displayName: string | null; email: string | null; firebaseUser?: User; kind?: 'local' | 'guest' }
+function AuthScreen({ onBack, onGuest, onLocalAuth, initialRegister = false, theme, onToggleTheme }: { onBack: () => void; onGuest: () => void; onLocalAuth: (identity: LocalIdentity) => void; initialRegister?: boolean; theme: 'light' | 'dark'; onToggleTheme: () => void }) {
   const [username, setUsername] = useState(''); const [password, setPassword] = useState('')
   const [register, setRegister] = useState(initialRegister); const [error, setError] = useState(''); const [busy, setBusy] = useState(false)
   const normalizeUsername = (value: string) => value.trim().toLowerCase()
@@ -85,7 +87,6 @@ function AuthScreen({ onBack, initialRegister = false, theme, onToggleTheme }: {
   }
   async function submit(e: React.FormEvent) {
     e.preventDefault()
-    if (!auth) return
     setBusy(true); setError('')
     const entered = register ? normalizeUsername(username).replace(/_+$/, '') : normalizeUsername(username)
     if (!/^[a-z0-9_]{3,}$/.test(entered) || entered.length > (register ? 20 : 25)) {
@@ -99,7 +100,25 @@ function AuthScreen({ onBack, initialRegister = false, theme, onToggleTheme }: {
       return
     }
     try {
-      if (register) {
+      if (!auth) {
+        let lastError: unknown
+        for (let attempt = 0; attempt < (register ? 12 : 1); attempt++) {
+          const fullUsername = register ? `${entered}_${newSuffix()}` : entered
+          try {
+            const result = await publicRequest<{ token: string; uid: string; username: string; displayName: string }>('/api/local-auth', {
+              action: register ? 'register' : 'login', username: fullUsername, password,
+            })
+            setLocalSession(result.token)
+            if (register) sessionStorage.setItem('taskpilot_created_username', result.username)
+            onLocalAuth({ uid: result.uid, displayName: result.displayName, email: `${result.username}@taskpilot.local`, kind: 'local' })
+            return
+          } catch (err) {
+            lastError = err
+            if (!register || !(err instanceof Error) || !err.message.includes('already in use')) throw err
+          }
+        }
+        throw lastError instanceof Error ? lastError : new Error('Could not generate an available username. Please try again.')
+      } else if (register) {
         let createdUsername = ''
         let account: Awaited<ReturnType<typeof createUserWithEmailAndPassword>> | undefined
         for (let attempt = 0; attempt < 12; attempt++) {
@@ -139,20 +158,25 @@ function AuthScreen({ onBack, initialRegister = false, theme, onToggleTheme }: {
       <Brand /><div className="eyebrow">PERSONAL EXECUTION WORKSPACE</div>
       <h1>{register ? 'Create your workspace' : 'Welcome to TaskPilot'}</h1>
       <p>Turn your intentions into a clear plan of action. Use a username and password to access your workspace.</p>
-      {!configured && <div className="notice">Configure the Firebase values in frontend/.env to enable sign in. See README.</div>}
+      {!configured && <div className="notice">Accounts use secure server-side username and password authentication. Your password is never stored in this browser.</div>}
       <form onSubmit={submit}><label>Username<input autoComplete="username" required maxLength={register ? 20 : 25} value={username} onChange={e => setUsername(e.target.value)} placeholder={register ? 'Choose a username' : 'Your full username'} /></label>
         <label>Password<input type="password" required minLength={6} value={password} onChange={e => setPassword(e.target.value)} placeholder="Your password" /></label>
         {register && <small className="auth-help">Use 3–20 letters, numbers or underscores. TaskPilot adds _ plus four random letters or numbers; save the full username shown after signup.</small>}
         {!register && <small className="auth-help">Enter the full username shown after signup, including _ and its four-character suffix.</small>}
         {error && <div className="error">{error}</div>}
-        <button className="primary" disabled={!configured || busy}>{busy ? 'Please wait…' : register ? 'Create account' : 'Sign in'} <ArrowRight size={16} /></button>
+        <button className="primary" disabled={busy}>{busy ? 'Please wait…' : register ? 'Create account' : 'Sign in'} <ArrowRight size={16} /></button>
       </form><button className="text-btn auth-switch" onClick={() => setRegister(!register)}>{register ? 'Already registered? Sign in' : 'New here? Create an account'}</button>
+      <button className="text-btn auth-switch guest-switch" onClick={onGuest}>Continue as guest instead</button>
     </div></section>
   </main>
 }
 function App() {
   const [user, setUser] = useState<User | null>(null); const [loading, setLoading] = useState(true)
-  const [showAccess, setShowAccess] = useState(false); const [startWithSignup, setStartWithSignup] = useState(false)
+  const [localUser, setLocalUser] = useState<LocalIdentity | null>(null)
+  const [view, setView] = useState<'landing' | 'auth' | 'workspace'>('landing')
+  const [mode, setMode] = useState<'guest' | 'user'>('user')
+  const [guestId, setGuestIdState] = useState('')
+  const [startWithSignup, setStartWithSignup] = useState(false)
   const [requestedPage, setRequestedPage] = useState<Page>('Overview')
   const [theme, setTheme] = useState<'light' | 'dark'>(() => {
     try {
@@ -164,25 +188,66 @@ function App() {
   const toggleTheme = useCallback(() => setTheme(current => current === 'light' ? 'dark' : 'light'), [])
   useEffect(() => {
     if (!auth) { setLoading(false); return }
-    return onAuthStateChanged(auth, u => { setUser(u); setLoading(false) })
+    return onAuthStateChanged(auth, u => {
+      setUser(u)
+      if (u) { setLocalUser(null); setUserWorkspace(); setMode('user'); setView('workspace') }
+      else setView(current => current === 'workspace' ? 'landing' : current)
+      setLoading(false)
+    })
   }, [])
+  const openGuest = useCallback((page: Page = 'Overview') => {
+    const id = ensureGuestId()
+    setGuestWorkspace(id)
+    setGuestIdState(id)
+    setRequestedPage(page)
+    setMode('guest')
+    setView('workspace')
+  }, [])
+  const openAuth = useCallback((page: Page = 'Overview', register = false) => {
+    setRequestedPage(page)
+    setStartWithSignup(register)
+    setView('auth')
+  }, [])
+  const completeLocalAuth = useCallback((identity: LocalIdentity) => {
+    setLocalUser(identity)
+    setUserWorkspace()
+    setMode('user')
+    setView('workspace')
+  }, [])
+  const signOutWorkspace = useCallback(async () => {
+    if (user && auth) { await signOut(auth); return }
+    if (localUser) {
+      try { await request('/api/local-logout', undefined, 'POST') } catch { /* The local token is removed regardless. */ }
+      clearLocalSession()
+      setLocalUser(null)
+    }
+    setView('landing')
+  }, [localUser, user])
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme)
     const meta = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]')
     if (meta) meta.setAttribute('content', theme === 'dark' ? '#0E1117' : '#F8F7F4')
     try { localStorage.setItem('taskpilot-theme', theme) } catch { /* Theme still applies for this session. */ }
   }, [theme])
-  let view: React.ReactNode
-  if (loading) view = <div className="auth-screen">Loading workspace…</div>
-  else if (user) view = <Workspace key={user.uid} user={user} initialPage={requestedPage} onToggleTheme={toggleTheme} theme={theme} />
-  else if (showAccess) view = <AuthScreen initialRegister={startWithSignup} onBack={() => setShowAccess(false)} theme={theme} onToggleTheme={toggleTheme} />
-  else view = <WelcomeSite onOpen={page => { setRequestedPage(page); setStartWithSignup(false); setShowAccess(true) }} theme={theme} onToggleTheme={toggleTheme} />
-  return <><AmbientGlow /><ConfettiLayer />{view}</>
+  let screen: React.ReactNode
+  const identity: WorkspaceIdentity | null = mode === 'guest' && guestId
+    ? { uid: 'guest_' + guestId, displayName: 'Guest', email: null, kind: 'guest' }
+    : user
+      ? { uid: user.uid, displayName: user.displayName, email: user.email, firebaseUser: user }
+      : localUser
+        ? { uid: localUser.uid, displayName: localUser.displayName, email: localUser.email, kind: 'local' }
+        : null
+  if (loading) screen = <div className="auth-screen">Loading workspace…</div>
+  else if (view === 'workspace' && identity) screen = <Workspace key={identity.uid} user={identity} mode={mode} guestId={guestId} initialPage={requestedPage} onToggleTheme={toggleTheme} theme={theme} onOpenAuth={() => openAuth(requestedPage)} onHome={() => setView('landing')} onSignOut={() => void signOutWorkspace()} onGuestReset={id => { setGuestIdState(id); setGuestWorkspace(id) }} />
+  else if (view === 'auth') screen = <AuthScreen initialRegister={startWithSignup} onBack={() => setView('landing')} onGuest={() => openGuest(requestedPage)} onLocalAuth={completeLocalAuth} theme={theme} onToggleTheme={toggleTheme} />
+  else screen = <WelcomeSite onOpen={page => openGuest(page)} onSignIn={page => openAuth(page)} theme={theme} onToggleTheme={toggleTheme} />
+  return <><AmbientGlow /><ConfettiLayer />{screen}</>
 }
-function Workspace({ user, initialPage, theme, onToggleTheme }: { user: User; initialPage: Page; theme: 'light' | 'dark'; onToggleTheme: () => void }) {
+function Workspace({ user, mode, guestId, initialPage, theme, onToggleTheme, onOpenAuth, onHome, onSignOut, onGuestReset }: { user: WorkspaceIdentity; mode: 'guest' | 'user'; guestId: string; initialPage: Page; theme: 'light' | 'dark'; onToggleTheme: () => void; onOpenAuth: () => void; onHome: () => void; onSignOut: () => void; onGuestReset: (id: string) => void }) {
   const [page, setPage] = useState<Page>(initialPage); const [tasks, setTasks] = useState<Task[]>([])
   const [logs, setLogs] = useState<FocusLog[]>([]); const [error, setError] = useState('')
   const [loaded, setLoaded] = useState(false); const [modal, setModal] = useState(false)
+  const [resetPrompt, setResetPrompt] = useState(false); const [importPrompt, setImportPrompt] = useState(false); const [importBusy, setImportBusy] = useState(false)
   const [createdUsername, setCreatedUsername] = useState(() => {
     const createdUsername = sessionStorage.getItem('taskpilot_created_username')
     if (createdUsername) sessionStorage.removeItem('taskpilot_created_username')
@@ -191,10 +256,11 @@ function Workspace({ user, initialPage, theme, onToggleTheme }: { user: User; in
   const [notice, setNotice] = useState(''); const [lang, setLang] = useState('en-IN')
   const [claimUsername, setClaimUsername] = useState(''); const [claimPassword, setClaimPassword] = useState('')
   const [claimBusy, setClaimBusy] = useState(false); const [claimError, setClaimError] = useState('')
-  const needsUsernameClaim = !!user.email && !user.email.endsWith('@taskpilot.local')
+  const needsUsernameClaim = !!user.firebaseUser && !!user.email && !user.email.endsWith('@taskpilot.local')
   async function saveUsername(e: React.FormEvent) {
     e.preventDefault()
-    if (!auth || !user.email) return
+    if (!auth || !user.firebaseUser || !user.email) return
+    const firebaseUser = user.firebaseUser
     const entered = claimUsername.trim().toLowerCase().replace(/_+$/, '')
     if (!/^[a-z0-9_]{3,20}$/.test(entered)) { setClaimError('Use 3–20 letters, numbers or underscores.'); return }
     if (!claimPassword) { setClaimError('Enter your current password to confirm this change.'); return }
@@ -204,18 +270,18 @@ function Workspace({ user, initialPage, theme, onToggleTheme }: { user: User; in
       return Array.from(crypto.getRandomValues(new Uint8Array(4)), byte => alphabet[byte % alphabet.length]).join('')
     }
     try {
-      await reauthenticateWithCredential(user, EmailAuthProvider.credential(user.email, claimPassword))
+      await reauthenticateWithCredential(firebaseUser, EmailAuthProvider.credential(user.email, claimPassword))
       let chosen = ''
       let changed = false
       for (let attempt = 0; attempt < 12; attempt++) {
         chosen = `${entered}_${suffix()}`
-        try { await updateEmail(user, `${chosen}@taskpilot.local`); changed = true; break }
+        try { await updateEmail(firebaseUser, `${chosen}@taskpilot.local`); changed = true; break }
         catch (err) {
           if ((err as { code?: string }).code !== 'auth/email-already-in-use') throw err
         }
       }
       if (!changed) throw new Error('Could not find an available generated username. Please try again.')
-      await updateProfile(user, { displayName: chosen })
+      await updateProfile(firebaseUser, { displayName: chosen })
       setClaimPassword(''); setClaimUsername(''); setCreatedUsername(chosen)
     } catch (err) {
       const code = (err as { code?: string }).code
@@ -276,10 +342,39 @@ function Workspace({ user, initialPage, theme, onToggleTheme }: { user: User; in
     } catch (e) { setError((e as Error).message); setLoaded(true) }
   }, [])
   useEffect(() => {
-    void request('/sync', { timezone: zone }).catch(e => setError(e.message)).finally(refresh)
+    void (async () => {
+      try {
+        if (mode === 'guest') await hydrateGuest(zone)
+        await request('/sync', { timezone: zone })
+      } catch (e) { setError((e as Error).message) }
+      finally { await refresh() }
+    })()
     const id = window.setInterval(() => void refresh(), 60000)
     return () => clearInterval(id)
-  }, [refresh])
+  }, [mode, refresh])
+  useEffect(() => {
+    if (mode !== 'user') return
+    const cached = guestCache()
+    if (!cached.tasks.length && !cached.focus.length) return
+    const key = `taskpilot_guest_import_prompt_${user.uid}`
+    if (localStorage.getItem(key)) return
+    setImportPrompt(true)
+  }, [mode, user.uid])
+  async function importGuestData() {
+    setImportBusy(true)
+    try {
+      const result = await importGuestWorkspace(zone)
+      localStorage.setItem(`taskpilot_guest_import_prompt_${user.uid}`, 'done')
+      setImportPrompt(false)
+      setNotice(`Imported ${result.imported_tasks} tasks and ${result.imported_focus} focus sessions.`)
+      await refresh()
+    } catch (e) { setError((e as Error).message) }
+    finally { setImportBusy(false) }
+  }
+  function skipGuestImport() {
+    localStorage.setItem(`taskpilot_guest_import_prompt_${user.uid}`, 'skipped')
+    setImportPrompt(false)
+  }
   useEffect(() => { if (!notice) return; const id = setTimeout(() => setNotice(''), 6000); return () => clearTimeout(id) }, [notice])
   useEffect(() => {
     if (!running) return
@@ -512,17 +607,26 @@ function Workspace({ user, initialPage, theme, onToggleTheme }: { user: User; in
     setRunning(!running)
   }
   return <div className="shell">
-    <aside className="sidebar"><Brand /><div className="sidebar-wake-control"><VoiceAgentControl language={lang} /></div><div className="side-label">WORKSPACE</div>
+    <aside className="sidebar"><Brand /><div className="sidebar-wake-control"><VoiceAgentControl language={lang} userId={user.uid} /></div><div className="side-label">WORKSPACE</div>
       <nav>{workspaceNav.map(({ name, icon: Icon }) => <button key={name} className={page === name ? 'nav active' : 'nav'} onClick={() => setPage(name)}><Icon size={19} />{name}{name === 'Tasks' && pending.length > 0 && <span className="nav-count">{pending.length}</span>}{page === name && <ChevronRight className="nav-arrow" size={15} />}</button>)}</nav>
       <div className="side-label assistant-label">ASSISTANTS WITH VOICE</div>
       <nav>{assistantNav.map(({ name, icon: Icon }) => <button key={name} className={page === name ? 'nav active' : 'nav'} onClick={() => { setPage(name); if (name === 'Voice assistant') window.dispatchEvent(new Event('taskpilot:open-voice')) }}><Icon size={19} />{name}{page === name && <ChevronRight className="nav-arrow" size={15} />}</button>)}</nav>
-      <div className="side-bottom"><div className="avatar">{(user.displayName || createdUsername || 'U')[0].toUpperCase()}</div><div className="user-info"><strong>{user.displayName || createdUsername || 'My workspace'}</strong><span>Signed in</span></div><button className="icon-btn" title="Sign out" onClick={() => auth && void signOut(auth)}><LogOut size={17} /></button></div>
+      {mode === 'guest' ? <div className="side-bottom guest-side-bottom">
+        <div className="avatar">G</div><div className="user-info"><strong>Guest workspace</strong><span>Saved in this browser</span></div>
+        <button className="text-btn" onClick={onOpenAuth}>Sign in to sync</button>
+        <button className="text-btn guest-reset" onClick={() => setResetPrompt(true)}><RotateCcw size={14} /> Reset data</button>
+        <button className="text-btn guest-home" onClick={onHome}><Home size={14} /> Home</button>
+      </div> : <div className="side-bottom">
+        <div className="avatar">{(user.displayName || createdUsername || 'U')[0].toUpperCase()}</div><div className="user-info"><strong>{user.displayName || createdUsername || 'My workspace'}</strong><span>{user.email || 'Account workspace'}</span></div>
+        <button className="icon-btn" title="Home" aria-label="Home" onClick={onHome}><Home size={17} /></button>
+        <button className="icon-btn" title="Sign out" aria-label="Sign out" onClick={onSignOut}><LogOut size={17} /></button>
+      </div>}
     </aside>
     <main className="main"><header className="topbar"><div className="crumb">Workspace <ChevronRight size={15} /> <strong>{page}</strong></div>
       <div className="top-actions"><label className="language-label" htmlFor="workspace-language">Language</label><select id="workspace-language" value={lang} onChange={e => setLang(e.target.value)} aria-label="Voice language">{languageOptions()}</select>
       <button className="icon-btn theme-toggle" title={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'} aria-label={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'} onClick={onToggleTheme}>{theme === 'dark' ? <Sun size={18} /> : <Moon size={18} />}</button>
       <button className="icon-btn" title="Due today" onClick={() => setNotice(todayTasks.length + ' tasks scheduled or due today')}><Bell size={19} /></button></div>
-      <button className="icon-btn mobile-signout" title="Sign out" aria-label="Sign out" onClick={() => auth && void signOut(auth)}><LogOut size={17} /></button>
+      <button className="icon-btn mobile-signout" title={mode === 'guest' ? 'Home' : 'Sign out'} aria-label={mode === 'guest' ? 'Home' : 'Sign out'} onClick={mode === 'guest' ? onHome : onSignOut}>{mode === 'guest' ? <Home size={17} /> : <LogOut size={17} />}</button>
     </header>
     <div className="content">
       {error && <div className="error banner">{error}<button onClick={() => setError('')}><X size={16} /></button></div>}
@@ -645,6 +749,7 @@ function Workspace({ user, initialPage, theme, onToggleTheme }: { user: User; in
     </div></main>
     <FloatingBot
       mode="workspace"
+      accessMode={mode}
       pendingCount={pending.length}
       dueTodayCount={todayTasks.length}
       speaking={speaking}
@@ -677,6 +782,16 @@ function Workspace({ user, initialPage, theme, onToggleTheme }: { user: User; in
       onStopSpeaking={stopSpeaking}
     />
     {modal && <TaskModal close={() => setModal(false)} saved={refresh} />}
+    {resetPrompt && <div className="overlay" onMouseDown={() => setResetPrompt(false)}><div className="modal" role="dialog" aria-modal="true" aria-labelledby="reset-guest-title" onMouseDown={e => e.stopPropagation()}>
+      <div className="panel-head"><div><div className="eyebrow">GUEST WORKSPACE</div><h2 id="reset-guest-title">Reset browser data?</h2></div><button className="icon-btn" aria-label="Close reset confirmation" onClick={() => setResetPrompt(false)}><X size={18} /></button></div>
+      <p>This clears this guest workspace’s tasks and focus history from this browser and the current server session.</p>
+      <div className="button-row modal-actions"><button className="secondary" onClick={() => setResetPrompt(false)}>Cancel</button><button className="primary" onClick={async () => { try { const id = await resetGuestWorkspace(); onGuestReset(id); setResetPrompt(false); setTasks([]); setLogs([]); setNotice('Guest workspace reset.') } catch (e) { setError((e as Error).message); setResetPrompt(false) } }}>Reset data</button></div>
+    </div></div>}
+    {importPrompt && <div className="overlay"><div className="modal" role="dialog" aria-modal="true" aria-labelledby="import-guest-title">
+      <div className="panel-head"><div><div className="eyebrow">WORKSPACE IMPORT</div><h2 id="import-guest-title">Import your guest tasks?</h2></div></div>
+      <p>We found tasks or focus sessions saved in this browser. Import them into this account? Your guest workspace remains separate.</p>
+      <div className="button-row modal-actions"><button className="secondary" disabled={importBusy} onClick={skipGuestImport}>Skip</button><button className="primary" disabled={importBusy} onClick={() => void importGuestData()}>{importBusy ? 'Importing…' : 'Import'}</button></div>
+    </div></div>}
   </div>
 }
 

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { AgentState, BrowserAudioInterface, ConversationAgent, InteractionType, type InteractionConfig, type ServerTranscriptMsg } from '@sarvam/voice-agents-sdk/browser'
-import { auth, voiceAgentProxyBase } from './api'
+import { getActorHeaders, voiceAgentProxyBase } from './api'
 
 type WakeResult = { transcript: string }
 type WakeRecognitionEvent = { resultIndex: number; results: ArrayLike<{ length: number; isFinal: boolean; [index: number]: WakeResult }> }
@@ -89,7 +89,7 @@ const stateLabel: Record<AgentState, string> = {
   [AgentState.ERROR]: 'Connection error',
 }
 
-export function VoiceAgentControl({ language }: { language: string }) {
+export function VoiceAgentControl({ language, userId }: { language: string; userId: string }) {
   const agentRef = useRef<ConversationAgent | null>(null)
   const [state, setState] = useState<AgentState>(AgentState.IDLE)
   const [error, setError] = useState('')
@@ -162,18 +162,16 @@ export function VoiceAgentControl({ language }: { language: string }) {
     setWakeError('')
     setLines([])
     try {
-      const currentUser = auth?.currentUser
-      if (!currentUser) throw new Error('Sign in to start the live voice agent.')
-      const token = await currentUser.getIdToken()
+      const actorHeaders = await getActorHeaders()
       const sdk = new ConversationAgent({
         apiKey: '',
         baseUrl: voiceAgentProxyBase,
-        customHeaders: { Authorization: `Bearer ${token}` },
+        customHeaders: actorHeaders,
         config: {
           org_id: voiceApp.orgId,
           workspace_id: voiceApp.workspaceId,
           app_id: voiceApp.appId,
-          user_identifier: currentUser.uid,
+          user_identifier: userId,
           user_identifier_type: 'custom',
           interaction_type: InteractionType.CALL,
           input_sample_rate: 16000,

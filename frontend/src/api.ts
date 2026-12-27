@@ -13,13 +13,79 @@ const base = (env.VITE_API_URL || (env.DEV ? 'http://localhost:8000' : '')).repl
 export const apiBase = base
 export const voiceAgentProxyBase = `${base}/voice-agent/`
 const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
+const GUEST_ID_KEY = 'taskpilot_guest_id'
+const GUEST_TASKS_KEY = 'taskpilot_guest_tasks'
+const GUEST_FOCUS_KEY = 'taskpilot_guest_focus'
+let guestId = ''
+let localSessionToken = ''
+let guestModeEnabled = false
 
-export async function request<T>(path: string, body?: unknown, method?: string): Promise<T> {
-  if (!base) throw new Error('The backend URL is not configured. Please contact the app owner.')
+function validGuestId(value: string) { return /^[a-f0-9-]{16,64}$/i.test(value) }
+function createGuestId() {
+  if (typeof crypto.randomUUID === 'function') return crypto.randomUUID()
+  return Array.from(crypto.getRandomValues(new Uint8Array(24)), byte => byte.toString(16).padStart(2, '0')).join('')
+}
+export function ensureGuestId() {
+  if (guestId) return guestId
+  try {
+    const existing = localStorage.getItem(GUEST_ID_KEY) || ''
+    guestId = validGuestId(existing) ? existing : createGuestId()
+    localStorage.setItem(GUEST_ID_KEY, guestId)
+  } catch { guestId = createGuestId() }
+  return guestId
+}
+export function setGuestWorkspace(id: string) {
+  guestId = validGuestId(id) ? id : ensureGuestId()
+  guestModeEnabled = true
+  try { localStorage.setItem(GUEST_ID_KEY, guestId) } catch { /* Keep this session usable without browser storage. */ }
+}
+export function setUserWorkspace() { guestModeEnabled = false }
+export function setLocalSession(token: string) { localSessionToken = token; guestModeEnabled = false }
+export function clearLocalSession() { localSessionToken = ''; guestModeEnabled = false }
+export function guestCache() {
+  try {
+    const parse = (key: string, cap: number) => {
+      const value = JSON.parse(localStorage.getItem(key) || '[]')
+      return Array.isArray(value) ? value.slice(-cap) : []
+    }
+    return { tasks: parse(GUEST_TASKS_KEY, 200), focus: parse(GUEST_FOCUS_KEY, 500) }
+  } catch { return { tasks: [], focus: [] } }
+}
+function mirrorGuest(path: string, value: unknown) {
+  if (!guestModeEnabled || !guestId) return
+  const cacheKey = path === '/tasks' ? GUEST_TASKS_KEY : path === '/activity' ? GUEST_FOCUS_KEY : ''
+  if (!cacheKey || !Array.isArray(value)) return
+  try { localStorage.setItem(cacheKey, JSON.stringify(value.slice(- (path === '/tasks' ? 200 : 500)))) } catch { /* Server copy remains available during this tab session. */ }
+}
+export async function getActorHeaders(): Promise<Record<string, string>> {
+  if (guestModeEnabled && guestId) return { 'X-Guest-Id': guestId }
   let token: string | undefined
   try { token = await auth?.currentUser?.getIdToken() }
   catch { throw new Error('Could not refresh your sign-in. Check your connection and sign in again.') }
-  if (!token) throw new Error('Please sign in first.')
+  if (token) return { Authorization: 'Bearer ' + token }
+  if (localSessionToken) return { Authorization: 'Bearer ' + localSessionToken }
+  throw new Error('Open a guest workspace or sign in first.')
+}
+export async function publicRequest<T>(path: string, body?: unknown, method?: string): Promise<T> {
+  if (!base) throw new Error('The backend URL is not configured. Please contact the app owner.')
+  const isForm = body instanceof FormData
+  const response = await fetch(base + path, {
+    method: method || (body ? 'POST' : 'GET'),
+    headers: body && !isForm ? { 'Content-Type': 'application/json' } : undefined,
+    body: body ? isForm ? body : JSON.stringify(body) : undefined,
+  })
+  const result = await response.json().catch(() => ({}))
+  if (!response.ok) {
+    const detail = typeof result.detail === 'string' ? result.detail : 'Request failed. Please try again.'
+    const retryAfter = response.headers.get('Retry-After')
+    throw new Error(response.status === 429 && retryAfter ? `${detail} Try again in ${retryAfter} seconds.` : detail)
+  }
+  return result as T
+}
+
+export async function request<T>(path: string, body?: unknown, method?: string): Promise<T> {
+  if (!base) throw new Error('The backend URL is not configured. Please contact the app owner.')
+  const actor = await getActorHeaders()
   const form = body instanceof FormData
   const verb = method || (body ? 'POST' : 'GET')
   const attempts = verb.toUpperCase() === 'GET' ? 2 : 1
@@ -29,14 +95,19 @@ export async function request<T>(path: string, body?: unknown, method?: string):
     try {
       const response = await fetch(base + path, {
         method: verb, signal: controller.signal,
-        headers: { Authorization: 'Bearer ' + token, ...(body && !form ? { 'Content-Type': 'application/json' } : {}) },
+        headers: { ...actor, ...(body && !form ? { 'Content-Type': 'application/json' } : {}) },
         body: body ? (form ? body : JSON.stringify(body)) : undefined,
       })
       const result = await response.json().catch(() => {
         if (controller.signal.aborted) throw new Error('Response timed out.')
         return {}
       })
-      if (!response.ok) throw new Error(typeof result.detail === 'string' ? result.detail : 'Request failed. Please try again.')
+      if (!response.ok) {
+        const retryAfter = response.headers.get('Retry-After')
+        const detail = typeof result.detail === 'string' ? result.detail : 'Request failed. Please try again.'
+        throw new Error(response.status === 429 && retryAfter ? `${detail} Try again in ${retryAfter} seconds.` : detail)
+      }
+      if (guestId) mirrorGuest(path, result)
       return result as T
     } catch (error) {
       if (controller.signal.aborted) throw new Error(verb.toUpperCase() === 'GET'
@@ -59,16 +130,17 @@ export async function streamRequest(
   signal?: AbortSignal,
 ): Promise<void> {
   if (!base) throw new Error('The backend URL is not configured. Please contact the app owner.')
-  const token = await auth?.currentUser?.getIdToken()
-  if (!token) throw new Error('Please sign in first.')
+  const actor = await getActorHeaders()
   const response = await fetch(base + path, {
     method: 'POST', signal,
-    headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json', Accept: 'text/event-stream' },
+    headers: { ...actor, 'Content-Type': 'application/json', Accept: 'text/event-stream' },
     body: JSON.stringify(body),
   })
   if (!response.ok) {
     const result = await response.json().catch(() => ({}))
-    throw new Error(typeof result.detail === 'string' ? result.detail : 'The execution service could not start.')
+    const detail = typeof result.detail === 'string' ? result.detail : 'The execution service could not start.'
+    const retryAfter = response.headers.get('Retry-After')
+    throw new Error(response.status === 429 && retryAfter ? `${detail} Try again in ${retryAfter} seconds.` : detail)
   }
   if (!response.body) throw new Error('The browser did not open the execution stream.')
   const reader = response.body.getReader()
@@ -86,6 +158,24 @@ export async function streamRequest(
     }
     if (done) break
   }
+}
+
+export async function hydrateGuest(timezone: string) {
+  ensureGuestId()
+  const cache = guestCache()
+  return request<{ restored: boolean; tasks: number; focus: number }>('/api/hydrate', { timezone, ...cache }, 'POST')
+}
+
+export async function importGuestWorkspace(timezone: string) {
+  const id = ensureGuestId()
+  return request<{ imported_tasks: number; imported_focus: number }>('/api/import-guest', { guest_id: id, timezone, ...guestCache() }, 'POST')
+}
+
+export async function resetGuestWorkspace() {
+  await request('/api/guest-data', undefined, 'DELETE')
+  try { localStorage.removeItem(GUEST_TASKS_KEY); localStorage.removeItem(GUEST_FOCUS_KEY); localStorage.removeItem(GUEST_ID_KEY) } catch { /* Remove in-memory identity below either way. */ }
+  guestId = ''
+  return ensureGuestId()
 }
 export type Task = {
   id: string; title: string; priority: 'low' | 'medium' | 'high'; status: 'pending' | 'completed'

@@ -47,6 +47,8 @@ def create_cowork_router(user_dep, firebase, user_ref, tasks_ref, task_input, ta
 
     @router.post("/cowork/connector-key")
     def create_connector_key(uid=Depends(user_dep)):
+        if uid.startswith(("guest_", "local_")):
+            raise HTTPException(403, "The Sarvam Cowork connector requires a Firebase account workspace.")
         raw = "tp_cwk_" + secrets.token_urlsafe(36)
         digest = hashlib.sha256(raw.encode()).hexdigest()
         root = firebase().collection("cowork_api_keys")
@@ -61,6 +63,8 @@ def create_cowork_router(user_dep, firebase, user_ref, tasks_ref, task_input, ta
 
     @router.delete("/cowork/connector-key")
     def revoke_connector_key(uid=Depends(user_dep)):
+        if uid.startswith(("guest_", "local_")):
+            raise HTTPException(403, "The Sarvam Cowork connector requires a Firebase account workspace.")
         profile = user_ref(uid)
         data = profile.get().to_dict() or {}
         digest = data.get("cowork_key_hash")

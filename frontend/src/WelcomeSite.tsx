@@ -24,7 +24,8 @@ const SARVAM_CAPABILITIES = [
 ]
 const FAQ_ITEMS = [
   { q: 'Which languages does TaskPilot AI support?', a: 'You can speak, type, translate and listen in English plus 10 Indian languages: Bengali, Gujarati, Hindi, Kannada, Malayalam, Marathi, Odia, Punjabi, Tamil and Telugu.' },
-  { q: 'Do I need to configure Firebase to use the workspace?', a: 'Yes. Firebase Authentication and the TaskPilot backend must be configured for account access and saved personal tasks. The public landing page is available before sign-in.' },
+  { q: 'Do I need an account to try TaskPilot?', a: 'No. Choose Try as guest to open a private workspace saved in this browser. Sign in or create an account when you want a persistent account workspace; guest tasks stay separate unless you choose Import.' },
+  { q: 'Where are my guest tasks saved?', a: 'Guest tasks and focus sessions are saved in this browser and an isolated temporary server workspace. They are never added to an account automatically. Use Reset data to clear the guest workspace.' },
   { q: 'How does the floating jumping bot help inside the workspace?', a: 'You can drag the bot anywhere on screen—corners, edges or open space. Click it to chat with the AI agent, capture a quick task, run a 5–25 minute mini focus sprint with a progress ring, or double-click for a celebratory flip-jump.' },
   { q: 'Can I import any PDF or website?', a: 'Book Assistant supports text-based PDFs up to 10 MB and public Project Gutenberg pages you have rights to use. Website Assistant reads public web pages; login-only or blocked sites are excluded.' },
   { q: 'Is Study media dubbing free to run?', a: 'Lecture dubbing calls Sarvam Content Studio credits when configured on the backend. TaskPilot displays a clear usage notice and requires your confirmation before any billable job starts.' },
@@ -34,7 +35,7 @@ function HeroGraphic({ src, alt }: { src: string; alt: string }) {
   if (failed) return <div className="media-fallback" role="img" aria-label={alt}><ClipboardCheck size={42} /></div>
   return <img src={src} alt={alt} referrerPolicy="no-referrer" onError={() => setFailed(true)} />
 }
-export function WelcomeSite({ onOpen, theme, onToggleTheme }: { onOpen: (page: WelcomePageTarget) => void; theme: 'light' | 'dark'; onToggleTheme: () => void }) {
+export function WelcomeSite({ onOpen, onSignIn, theme, onToggleTheme }: { onOpen: (page: WelcomePageTarget) => void; onSignIn: (page: WelcomePageTarget) => void; theme: 'light' | 'dark'; onToggleTheme: () => void }) {
   const [menuOpen, setMenuOpen] = useState(false)
   const [preview, setPreview] = useState<PreviewKey>('voice')
   useScrollReveals('.site-shell')
@@ -51,7 +52,8 @@ export function WelcomeSite({ onOpen, theme, onToggleTheme }: { onOpen: (page: W
             <a href="#features">Features</a><a href="#use-cases">Use cases</a><a href="#how-to-use">How to use</a><a href="#faq">FAQ</a>
           </nav>
           <div className="site-header-cta">
-            <button className="primary" onClick={() => onOpen('Overview')}>Open workspace <ArrowRight size={15} /></button>
+            <button className="primary" onClick={() => onOpen('Overview')}>Try as guest <ArrowRight size={15} /></button>
+            <button className="secondary site-signin" onClick={() => onSignIn('Overview')}>Sign in</button>
             <button className="icon-btn site-menu-btn" aria-label={menuOpen ? 'Close navigation menu' : 'Open navigation menu'} aria-expanded={menuOpen} onClick={() => setMenuOpen(!menuOpen)}>{menuOpen ? <X size={20} /> : <Menu size={20} />}</button>
           </div>
         </div>
@@ -60,7 +62,8 @@ export function WelcomeSite({ onOpen, theme, onToggleTheme }: { onOpen: (page: W
           <a href="#use-cases" onClick={e => { e.preventDefault(); closeAndScroll('use-cases') }}>Use cases</a>
           <a href="#how-to-use" onClick={e => { e.preventDefault(); closeAndScroll('how-to-use') }}>How to use</a>
           <a href="#faq" onClick={e => { e.preventDefault(); closeAndScroll('faq') }}>FAQ</a>
-          <button className="primary" onClick={() => { setMenuOpen(false); onOpen('Overview') }}>Open workspace <ArrowRight size={15} /></button>
+          <button className="primary" onClick={() => { setMenuOpen(false); onOpen('Overview') }}>Try as guest <ArrowRight size={15} /></button>
+          <button className="secondary" onClick={() => { setMenuOpen(false); onSignIn('Overview') }}>Sign in</button>
         </div>
       </header>
       <main>
@@ -71,7 +74,8 @@ export function WelcomeSite({ onOpen, theme, onToggleTheme }: { onOpen: (page: W
               <h1>Plan, focus, and learn in <span>your own language.</span></h1>
               <p>Turn spoken or typed goals into realistic daily plans, work through calm timed focus sprints, and listen to books or websites explained in English and 10 Indian languages.</p>
               <div className="site-hero-actions">
-                <button className="primary" onClick={() => onOpen('AI agent')}>Open workspace <ArrowRight size={16} /></button>
+                <button className="primary" onClick={() => onOpen('AI agent')}>Try as guest <ArrowRight size={16} /></button>
+                <button className="secondary" onClick={() => onSignIn('AI agent')}>Sign in</button>
                 <a className="secondary" href="#how-to-use">See how to use</a>
               </div>
             </div>
@@ -120,7 +124,7 @@ export function WelcomeSite({ onOpen, theme, onToggleTheme }: { onOpen: (page: W
           <div className="site-usage-grid">
             <div className="site-usage-steps">
               {[
-                ['01', 'Open the workspace and choose your language', 'Click Open workspace in the top bar and sign in. Use the Language menu in the workspace header anytime to pick English or any of the 10 supported Indian languages for voice, translation and read-aloud.'],
+                ['01', 'Open a guest workspace or sign in', 'Choose Try as guest to begin immediately with tasks saved in this browser, or sign in/create an account for a persistent personal workspace. Guest data stays separate unless you choose to import it. Pick English or one of 10 Indian languages from the workspace Language menu.'],
                 ['02', 'Create tasks manually or ask the AI agent', 'Click New task to add a title, priority and schedule yourself—or open AI agent, type or speak your goal, and let Sarvam 105B build a structured list of tasks and actionable steps for you.'],
                 ['03', 'Triage, filter and check off your steps', 'Inside Tasks, search by keyword, switch between All, Pending and Completed, and expand step checklists. Select Prism triage on any pending task to see a suggested priority and apply it in one click.'],
                 ['04', 'Work in focused sprints and track momentum', 'Open Focus mode, pick 15, 25 or 45 minutes, optionally attach a task and press Start focus. Completed sessions and finished tasks automatically feed your streak and 7-day chart in Analytics.'],
@@ -149,7 +153,7 @@ export function WelcomeSite({ onOpen, theme, onToggleTheme }: { onOpen: (page: W
         <section className="site-section"><div className="site-container">
           <div className="site-cta-band fx-spotlight fx-reveal" data-reveal onPointerMove={handleSpotlightMove}>
             <div><h2>Ready to turn today’s plans into progress?</h2><p>Open your workspace to capture your first task, start a focus sprint or explore the multilingual assistants.</p></div>
-            <button className="primary" onClick={() => onOpen('Overview')}>Start in workspace <ArrowRight size={16} /></button>
+            <div className="site-cta-actions"><button className="primary" onClick={() => onOpen('Overview')}>Try as guest <ArrowRight size={16} /></button><button className="secondary" onClick={() => onSignIn('Overview')}>Sign in</button></div>
           </div>
         </div></section>
       </main>

@@ -39,6 +39,7 @@ type QuickAction = {
 
 export type FloatingBotProps = {
   mode: 'guest' | 'workspace'
+  accessMode?: 'guest' | 'user'
   pendingCount?: number
   dueTodayCount?: number
   speaking?: boolean
@@ -225,6 +226,7 @@ function BotMascot({
 
 export function FloatingBot({
   mode,
+  accessMode = 'user',
   pendingCount = 0,
   dueTodayCount = 0,
   speaking = false,
@@ -341,9 +343,11 @@ export function FloatingBot({
         return { id: 'welcome', role: 'bot', text: `Focus mode active · ${taskNote}. Share one priority and I'll keep it concise.` }
       }
       if (p === 'coach') {
-        return { id: 'welcome', role: 'bot', text: `Ready to build momentum! You have ${taskNote}. Use Quick task to capture ideas or start a 5-min sprint.` }
+        const accessNote = accessMode === 'guest' ? 'Guest work stays saved in this browser; sign in if you want account sync.' : 'Your account workspace is ready to sync across sessions.'
+        return { id: 'welcome', role: 'bot', text: `Ready to build momentum! You have ${taskNote}. ${accessNote} Use Quick task to capture ideas or start a 5-min sprint.` }
       }
-      return { id: 'welcome', role: 'bot', text: `Boing! I'm your jumping TaskPilot Bot (${taskNote}). Double-click me for a flip, toggle Roam to watch me hop around, or ask me anything.` }
+      const accessNote = accessMode === 'guest' ? 'You are in guest mode; tasks stay in this browser until you choose to import them after signing in.' : 'Your signed-in workspace is ready.'
+      return { id: 'welcome', role: 'bot', text: `Boing! I'm your jumping TaskPilot Bot (${taskNote}). ${accessNote} Double-click me for a flip, toggle Roam to watch me hop around, or ask me anything.` }
     }
     return {
       id: 'welcome',
@@ -654,8 +658,8 @@ export function FloatingBot({
         triggerSuperJump()
         pushMessage({
           role: 'bot',
-          text: 'Try my Timer tab for a quick sprint, switch my persona between Coach, Focus, and Playful, or sign in to add real tasks and talk to Sarvam AI.',
-          action: onOpenWorkspace ? { label: 'Open workspace', onClick: () => onOpenWorkspace('AI agent') } : undefined,
+          text: 'You can try TaskPilot right away as a guest, with tasks saved separately in this browser, or sign in/create an account for a persistent workspace. Guest data is only copied into an account if you choose Import.',
+          action: onOpenWorkspace ? { label: 'Try as guest', onClick: () => onOpenWorkspace('AI agent') } : undefined,
         })
       }
       return
