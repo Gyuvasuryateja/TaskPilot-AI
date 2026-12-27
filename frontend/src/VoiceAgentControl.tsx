@@ -1,73 +1,12 @@
 import { useEffect, useRef, useState } from 'react'
-import { AgentState, BrowserAudioInterface, ConversationAgent, InteractionType, type InteractionConfig, type ServerTranscriptMsg } from '@sarvam/voice-agents-sdk/browser'
+import { AgentState, ConversationAgent, InteractionType, type InteractionConfig, type ServerTranscriptMsg } from '@sarvam/voice-agents-sdk/browser'
 import { getActorHeaders, voiceAgentProxyBase } from './api'
+import { MobileVoiceAudio } from './MobileVoiceAudio'
 
 const voiceApp = {
   orgId: '01a2a7e5-dd83-7367-8c42-d9c358224923',
   workspaceId: '01a2a7e5-dd88-7257-91ea-1bc1fc391f07',
   appId: 'Conversatio-8bd4cb55-be30',
-}
-
-class StableBrowserAudioInterface extends BrowserAudioInterface {
-  private readonly playbackPrebufferMs = 1000
-  private pendingAudio: Array<{ audio: Uint8Array; sampleRate: number; durationMs: number }> = []
-  private pendingDurationMs = 0
-  private scheduledUntilMs = 0
-  private drainQueue = Promise.resolve()
-  private playbackStarted = false
-  private onStartError?: (cause: unknown) => void
-
-  constructor(onStartError?: (cause: unknown) => void) {
-    super(16000)
-    this.onStartError = onStartError
-  }
-
-  override async start(inputCallback: (audioData: Uint8Array, frameCount: number) => Promise<void>) {
-    this.resetPlaybackBuffer()
-    try { await super.start(inputCallback) }
-    catch (cause) { this.onStartError?.(cause); throw cause }
-  }
-
-  override output(audio: Uint8Array, sampleRate = 16000): Promise<void> {
-    const durationMs = audio.byteLength / 2 / sampleRate * 1000
-    this.pendingAudio.push({ audio: audio.slice(), sampleRate, durationMs })
-    this.pendingDurationMs += durationMs
-    if (!this.playbackStarted && this.pendingDurationMs < this.playbackPrebufferMs) return Promise.resolve()
-    this.playbackStarted = true
-    this.drainQueue = this.drainQueue.catch(() => undefined).then(() => this.flushPendingAudio())
-    return this.drainQueue
-  }
-
-  override interrupt() {
-    this.resetPlaybackBuffer()
-    super.interrupt()
-  }
-
-  override async stop() {
-    this.resetPlaybackBuffer()
-    await super.stop()
-  }
-
-  private async flushPendingAudio() {
-    while (this.pendingAudio.length > 0) {
-      const now = performance.now()
-      if (this.scheduledUntilMs <= now) this.scheduledUntilMs = now
-      if (this.scheduledUntilMs - now > this.playbackPrebufferMs) break
-      const next = this.pendingAudio.shift()
-      if (!next) break
-      await super.output(next.audio, next.sampleRate)
-      this.pendingDurationMs = Math.max(0, this.pendingDurationMs - next.durationMs)
-      this.scheduledUntilMs += next.durationMs
-    }
-  }
-
-  private resetPlaybackBuffer() {
-    this.pendingAudio = []
-    this.pendingDurationMs = 0
-    this.scheduledUntilMs = 0
-    this.playbackStarted = false
-    this.drainQueue = Promise.resolve()
-  }
 }
 
 const stateLabel: Record<AgentState, string> = {
@@ -121,24 +60,11 @@ export function VoiceAgentControl({ language, userId }: { language: string; user
     setBusy(true)
     setError('')
     setLines([])
+    const audioInterface = new MobileVoiceAudio()
     try {
+      audioInterface.prepare()
+      await audioInterface.ready()
       const actorHeaders = await getActorHeaders()
-      const audioInterface = new StableBrowserAudioInterface(cause => {
-        sessionReadyRef.current = false
-        clearIdleTimer()
-        const detail = cause instanceof DOMException && cause.name === 'NotAllowedError'
-          ? 'Microphone permission was denied. Allow microphone access for this site, then try again.'
-          : cause instanceof DOMException && cause.name === 'NotFoundError'
-            ? 'No microphone was found. Connect a microphone, then try again.'
-            : cause instanceof DOMException && cause.name === 'NotReadableError'
-              ? 'The microphone is busy in another app or browser tab. Close it and try again.'
-              : cause instanceof Error ? cause.message : 'Could not start microphone capture.'
-        setError(detail)
-        setState(AgentState.ERROR)
-        const failed = agentRef.current
-        agentRef.current = null
-        if (failed) void failed.stop().catch(() => undefined)
-      })
       const sdk = new ConversationAgent({
         apiKey: '',
         baseUrl: voiceAgentProxyBase,
@@ -191,8 +117,14 @@ export function VoiceAgentControl({ language, userId }: { language: string; user
     } catch (cause) {
       sessionReadyRef.current = false
       clearIdleTimer()
-      const message = cause instanceof Error ? cause.message : 'Could not start the voice agent.'
-      setError(current => current || message.replace(/X-API-Key[^\s]*/gi, ''))
+      const name = cause instanceof Error ? cause.name : ''
+      const message = name === 'NotAllowedError' || name === 'SecurityError'
+        ? 'Microphone access was denied. Allow microphone access in your browser settings and try again.'
+        : name === 'NotFoundError' ? 'No microphone was found on this device.'
+        : name === 'NotReadableError' ? 'The microphone is in use. Close other recording apps and try again.'
+        : cause instanceof Error ? cause.message : 'Could not start the voice agent.'
+      setError(message.replace(/X-API-Key[^\s]*/gi, ''))
+      await audioInterface.stop().catch(() => undefined)
       const failed = agentRef.current
       agentRef.current = null
       if (failed) await failed.stop().catch(() => undefined)
@@ -229,8 +161,8 @@ export function VoiceAgentControl({ language, userId }: { language: string; user
 
   const active = agentRef.current !== null
   useEffect(() => {
-    window.dispatchEvent(new CustomEvent('taskpilot:voice-state', { detail: { active, busy } }))
-  }, [active, busy])
+    window.dispatchEvent(new CustomEvent('taskpilot:voice-state', { detail: { active, busy, error } }))
+  }, [active, busy, error])
   const status = stateLabel[state]
   return <section className="tp-voice-agent" aria-label="Sarvam live voice agent">
     <div className="tp-voice-agent-heading">

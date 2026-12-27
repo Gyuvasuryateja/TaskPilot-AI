@@ -243,7 +243,7 @@ export function FloatingBot({
   const [open, setOpen] = useState(false)
   const [tab, setTab] = useState<PanelTab>('voice')
   const [persona, setPersona] = useState<Persona>('playful')
-  const [roam, setRoam] = useState(true)
+  const [roam, setRoam] = useState(() => typeof window !== 'undefined' && !window.matchMedia('(pointer: coarse)').matches)
   const [soundOn, setSoundOn] = useState(false)
   const [busy, setBusy] = useState(false)
   const [recording, setRecording] = useState(false)
@@ -292,7 +292,8 @@ export function FloatingBot({
       setOpen(true)
     }
     const onVoiceState = (event: Event) => {
-      const detail = (event as CustomEvent<{ active: boolean; busy: boolean }>).detail
+      const detail = (event as CustomEvent<{ active: boolean; busy: boolean; error?: string }>).detail
+      setVoiceError(detail?.error || '')
       const locked = Boolean(detail?.active || detail?.busy)
       voiceCaptureLockedRef.current = locked
       setVoiceCaptureLocked(locked)
@@ -359,6 +360,7 @@ export function FloatingBot({
   const [messages, setMessages] = useState<BotMessage[]>(() => [greetingFor('playful')])
   const [liveVoiceLines, setLiveVoiceLines] = useState<LiveVoiceLine[]>([])
   const [voiceIdleNotice, setVoiceIdleNotice] = useState('')
+  const [voiceError, setVoiceError] = useState('')
   const [voiceSessionActive, setVoiceSessionActive] = useState(false)
   const [voiceCaptureLocked, setVoiceCaptureLocked] = useState(false)
   const voiceCaptureLockedRef = useRef(false)
@@ -920,6 +922,7 @@ export function FloatingBot({
           {tab === 'voice' && mode === 'workspace' && <div className="tp-voice-agent-shortcut">
             <strong>Live voice agent</strong>
             <p>{voiceSessionActive ? 'The voice conversation is active. Your words and TaskPilot replies stay here.' : voiceCaptureLocked ? 'Connecting to TaskPilot voice. Your conversation will stay here.' : 'Start a voice session here whenever you are ready.'}</p>
+            {voiceError && <div className="tp-voice-agent-error" role="alert">{voiceError}</div>}
             {voiceIdleNotice && <div className="tp-voice-agent-status" role="status">{voiceIdleNotice}</div>}
             {liveVoiceLines.length > 0 && <div className="tp-bot-live-transcript" aria-label="Live voice conversation" aria-live="polite">
               {liveVoiceLines.map(line => <div key={line.id} className={`tp-bot-msg ${line.role}`}>
@@ -928,7 +931,7 @@ export function FloatingBot({
             </div>}
             {voiceSessionActive
               ? <button type="button" className="tp-voice-agent-button is-stop" onClick={() => window.dispatchEvent(new Event('taskpilot:stop-voice'))}>End voice session</button>
-              : <button type="button" className="tp-voice-agent-manual" onClick={() => window.dispatchEvent(new Event('taskpilot:start-voice'))}>Start voice session</button>}
+              : <button type="button" className="tp-voice-agent-manual" disabled={voiceCaptureLocked} onClick={() => window.dispatchEvent(new Event('taskpilot:start-voice'))}>Start voice session</button>}
           </div>}
           {tab === 'voice' && mode === 'guest' && <div className="tp-voice-guest">
             <strong>Talk to TaskPilot</strong><p>Sign in or create an account to start a live voice conversation.</p>
