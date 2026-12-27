@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react'
 import { KeyRound, ShieldCheck, Trash2 } from 'lucide-react'
 import { request } from './api'
+import { PushNotificationSettings } from './PushNotificationSettings'
 
 type KeyStatus = { configured: boolean; source: 'personal' | 'platform' | 'none'; masked: string | null; embedding_access: boolean | null }
 
@@ -26,6 +27,7 @@ export function Settings() {
   }
   return <>
     <div className="heading"><div><div className="eyebrow">ACCOUNT PREFERENCES</div><h1>Settings</h1><p>Manage the Sarvam key used by your workspace.</p></div></div>
+    <PushNotificationSettings />
     <section className="panel key-settings-panel">
       <div className="panel-head"><div><div className="eyebrow">SARVAM API ACCESS</div><h2><KeyRound size={20} /> Bring your own key</h2></div>
         <span className={'pill ' + (status?.source === 'personal' ? 'high' : status?.configured ? 'medium' : 'low')}>{!status ? 'Checking' : status.source === 'personal' ? 'Personal key' : status.source === 'platform' ? 'Workspace key' : 'Not configured'}</span>
