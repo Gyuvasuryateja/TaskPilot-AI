@@ -234,3 +234,31 @@ Navigate between sections, select **Summarize and explain**, ask a question abou
 Open **Website Assistant**, enter a public page URL and optionally up to two related page URLs. Choose an explanation language and select **Analyze website**. The assistant describes the purpose, features, audience and practical use cases from the supplied pages. It shows which pages were read and offers Bulbul v4 Pro playback. Automatic playback can be disabled.
 
 The feature uses Gemini URL Context with the existing backend `GEMINI_API_KEY` and Bulbul requires Sarvam access. Public pages may be unavailable or incomplete, especially login-only or paywalled content. The assistant does not crawl the entire site or interact with forms. Gemini and Sarvam usage may consume credits.
+
+## Automation Center
+
+Open **Automation center** while signed in. Describe a document, an email with an explicit recipient, or a desktop action. Review each generated action and its full content before starting. Documents are saved as downloadable Markdown or text. Email and desktop actions require approval. Select the per-action approval checkbox before starting or scheduling to authorize that exact action in advance. Unselected actions stop for approval when reached.
+
+Scheduled jobs run on the backend while it is online and require a Firebase workspace. Scheduled execution checks approximately once a minute on the existing backend scheduler. Use the default single backend instance and one Uvicorn worker for this implementation. The in-process lock does not coordinate multiple backend processes. A paused or sleeping server may run jobs late. A connected desktop must be running to receive desktop actions.
+
+### Email
+
+Under **Connect email and desktop**, save the Gmail or Outlook SMTP address and an app password where the provider permits SMTP password authentication. The backend encrypts the credential using TASKPILOT_SECRET_ENCRYPTION_KEY. Provider policies can disable password SMTP; Microsoft 365 often requires OAuth, which this connector does not support. Saving credentials does not test them. An approved send reports SMTP acceptance, which does not guarantee delivery. Check the mailbox before retrying an uncertain send.
+
+### Desktop companion
+
+The companion requires Python 3 and a signed-in Firebase workspace. Generate a pairing token in Automation Center and copy it once. On the computer, from the repository run
+
+    python taskpilot_companion.py --api https://YOUR-BACKEND-HOST --folder C:/Users/YOU/TaskPilot
+
+Use your Render backend origin for --api and an existing folder you choose for new text files. Paste the token into the hidden prompt. Keep the companion running while jobs are due. Ctrl+C stops it. Revoke or replace the token in Automation Center when finished.
+
+To allow specific Windows apps, create a local JSON file mapping names to absolute executable paths, then add --apps C:/path/to/apps.json. For example
+
+    {"Notepad": "C:/Windows/System32/notepad.exe"}
+
+The companion only opens approved HTTPS links, launches explicitly allowlisted executables without arguments, and creates new .txt or .md files in the chosen folder. It never overwrites existing files. File content is checked after writing. Browser and application launch reports confirm the launch request, not page loading or application work. This does not provide arbitrary mouse/keyboard automation, file deletion or form submission.
+
+### Configuration and verification
+
+Set TASKPILOT_SECRET_ENCRYPTION_KEY on the backend and retain it securely. Existing Firebase and Sarvam credentials are also required. Test with a new document first, then an email to yourself and a harmless allowlisted app or new file. Review the execution history for each action's result. Never share the pairing token or SMTP password. For scheduled tests, keep the backend and companion running.

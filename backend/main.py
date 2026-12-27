@@ -541,6 +541,10 @@ def schedule_all():
         except Exception:
             log.exception("Scheduled processing failed for a workspace")
         try:
+            automation_tick(doc.id)
+        except Exception:
+            log.exception("Automation scheduling failed for a workspace")
+        try:
             research_tick(doc.id, user_ref, LANGUAGE_NAMES)
         except Exception:
             log.exception("Research scheduling failed for a workspace")
@@ -1332,3 +1336,7 @@ app.include_router(create_cowork_router(user, firebase, user_ref, tasks, TaskInp
 
 from research_reports import create_research_router, research_tick
 app.include_router(create_research_router(signed_in_user, user_ref, LANGUAGE_NAMES))
+
+from automation import create_automation_router
+automation_router, automation_tick = create_automation_router(signed_in_user, user_ref, firebase, sarvam, encryption_box, record_model_usage)
+app.include_router(automation_router)

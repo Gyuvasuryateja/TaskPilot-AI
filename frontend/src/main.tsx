@@ -16,6 +16,7 @@ import { DubbingAssistant } from './DubbingAssistant'
 import { FloatingBot } from './FloatingBot'
 import { VoiceAgentControl } from './VoiceAgentControl'
 import { CoworkCommandCenter } from './CoworkCommandCenter'
+import { AutomationCenter } from './AutomationCenter'
 import { DigitalTwin } from './DigitalTwin'
 import { Settings } from './Settings'
 import { ResearchReports } from './ResearchReports'
@@ -24,7 +25,7 @@ import './mobile.css'
 import { WelcomeSite } from './WelcomeSite'
 import { AmbientGlow, ConfettiLayer, CountUp, TiltFrame, fireConfetti, handleSpotlightMove } from './Effects'
 
-type Page = 'Research reports' | 'Overview' | 'Tasks' | 'Analytics' | 'Settings' | 'Digital Twin' | 'AI agent' | 'Voice assistant' | 'Book Assistant' | 'Website Assistant' | 'Study media'
+type Page = 'Automation center' | 'Research reports' | 'Overview' | 'Tasks' | 'Analytics' | 'Settings' | 'Digital Twin' | 'AI agent' | 'Voice assistant' | 'Book Assistant' | 'Website Assistant' | 'Study media'
 const languages = [
   ['en-IN', 'English'], ['bn-IN', 'Bengali · বাংলা'], ['gu-IN', 'Gujarati · ગુજરાતી'],
   ['hi-IN', 'Hindi · हिन्दी'], ['kn-IN', 'Kannada · ಕನ್ನಡ'], ['ml-IN', 'Malayalam · മലയാളം'],
@@ -39,6 +40,7 @@ const nav = [
   { name: 'Settings' as Page, icon: SettingsIcon },
   { name: 'Research reports' as Page, icon: FileSearch },
   { name: 'AI agent' as Page, icon: MessageSquareText },
+  { name: 'Automation center' as Page, icon: ClipboardCheck },
   { name: 'Voice assistant' as Page, icon: AudioLines },
   { name: 'Book Assistant' as Page, icon: BookOpen },
   { name: 'Website Assistant' as Page, icon: Globe },
@@ -736,6 +738,8 @@ function Workspace({ user, mode, guestId, initialPage, theme, onToggleTheme, onO
             <button className="primary" disabled={busy || !agentText.trim()}><Send size={17} /> Send</button></form>
           {recording && <p className="muted">Recording… tap the microphone to stop (up to 30 seconds).</p>}
         </section></>}
+      {page === 'Automation center' && <><div className="heading"><div><div className="eyebrow">EXECUTION WORKSPACE</div><h1>Automation center</h1><p>Review and run document, email and desktop workflows.</p></div></div>
+        <AutomationCenter guest={mode === 'guest'} onSignIn={onOpenAuth} /></>}
       {page === 'Digital Twin' && <DigitalTwin timezone={zone} />}
       {page === 'Settings' && <Settings />}
       {page === 'Research reports' && <ResearchReports timezone={zone} language={lang} guest={mode === 'guest'} onSignIn={onOpenAuth} />}
