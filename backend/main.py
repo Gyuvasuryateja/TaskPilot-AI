@@ -36,6 +36,22 @@ load_dotenv(Path(__file__).with_name(".env"))
 load_dotenv(Path(__file__).resolve().parent.parent / ".env")
 log = logging.getLogger("taskpilot")
 UTC = timezone.utc
+FIRESTORE_COOLDOWN_SECONDS = 60
+firestore_retry_at = 0.0
+
+
+def note_firestore_quota():
+    global firestore_retry_at
+    firestore_retry_at = max(firestore_retry_at, time.monotonic() + FIRESTORE_COOLDOWN_SECONDS)
+
+
+def firestore_cooldown_remaining():
+    return max(0, int(firestore_retry_at - time.monotonic() + 0.999))
+
+
+def firestore_quota_response():
+    return JSONResponse(status_code=503, headers={"Retry-After": str(max(1, firestore_cooldown_remaining()))},
+                        content={"detail": "Workspace storage quota is exhausted. Check Firebase Firestore usage or try again after the quota resets."})
 Language = Literal["en-IN", "bn-IN", "gu-IN", "hi-IN", "kn-IN", "ml-IN", "mr-IN", "od-IN", "pa-IN", "ta-IN", "te-IN"]
 LANGUAGE_NAMES = {
     "en-IN": "English", "bn-IN": "Bengali", "gu-IN": "Gujarati", "hi-IN": "Hindi",
@@ -49,8 +65,13 @@ SCRIPT_RANGES = {
 }
 
 
+def external_scheduler_enabled():
+    default = "external" if os.getenv("RENDER") and os.getenv("FIREBASE_PROJECT_ID") else "internal"
+    return os.getenv("TASKPILOT_SCHEDULER_MODE", default).lower() == "external"
+
+
 async def scheduler():
-    next_prune = 0.0
+    next_prune = time.monotonic() + 3600
     while True:
         actor_store.prune_guests(time.time())
         actor_store.prune_expired_jobs(now() - timedelta(minutes=30))
@@ -63,13 +84,15 @@ async def scheduler():
                 bucket.popleft()
             if not bucket:
                 rate_buckets.pop(key, None)
-        if os.getenv("FIREBASE_PROJECT_ID"):
+        if os.getenv("FIREBASE_PROJECT_ID") and not external_scheduler_enabled() and not firestore_cooldown_remaining():
             try:
                 await asyncio.to_thread(schedule_all)
                 if time.monotonic() >= next_prune:
                     await asyncio.to_thread(prune_firebase_jobs)
                     next_prune = time.monotonic() + 3600
-            except (ResourceExhausted, RetryError):
+            except (ResourceExhausted, RetryError) as exc:
+                if isinstance(exc, ResourceExhausted) or isinstance(getattr(exc, "cause", None), ResourceExhausted):
+                    note_firestore_quota()
                 log.warning("Firestore quota or retry limit reached; delaying scheduled processing")
                 await asyncio.sleep(900)
                 continue
@@ -146,6 +169,9 @@ def _rate_actor(request: Request, uid: str):
     _rate_hit(f"ip:{client_ip(request)}:{category}", ip_limit)
 
 
+GUEST_TRIAL_SECONDS = 5 * 60
+
+
 def user(
     request: Request,
     authorization: str = Header(default=""),
@@ -171,12 +197,22 @@ def user(
         if not re.fullmatch(r"[a-f0-9-]{16,64}", guest_id, re.IGNORECASE):
             raise HTTPException(401, "Invalid guest workspace ID")
         uid = "guest_" + guest_id.lower()
+        if actor_store.guest_usage_seconds(uid) >= GUEST_TRIAL_SECONDS:
+            raise HTTPException(403, "Guest trial has ended. Create an account to continue.")
         actor_store.guest_seen[uid] = time.time()
     else:
         raise HTTPException(401, 'Sign in or use a guest workspace ID.')
+    if not uid.startswith(("guest_", "local_")) and firestore_cooldown_remaining():
+        raise HTTPException(503, "Workspace storage quota is exhausted. Check Firebase Firestore usage or try again after the quota resets.",
+                            headers={"Retry-After": str(firestore_cooldown_remaining())})
     request.state.actor_uid = uid
     request.state.is_guest = uid.startswith("guest_")
     _rate_actor(request, uid)
+    path = request.url.path
+    ai_paths = ("/agent", "/work/", "/digital-twin/", "/voice-agent/", "/transcribe", "/speak", "/translate", "/dictate", "/document-intake", "/dubbing", "/website", "/books", "/youtube", "/research", "/triage")
+    if not uid.startswith("guest_") and (any(path.startswith(prefix) for prefix in ai_paths) or (path.startswith("/tasks/") and path.endswith("/triage"))):
+        if not user_ref(uid).collection("settings").document("sarvam_api_key").get().exists:
+            raise HTTPException(403, "Add your personal Sarvam API key in Settings to use AI features.")
     return uid
 
 
@@ -333,6 +369,16 @@ class GuestHydrateInput(BaseModel):
 
 class GuestImportInput(GuestHydrateInput):
     guest_id: str = Field(min_length=16, max_length=64, pattern=r"^[a-fA-F0-9-]+$")
+
+
+class GuestUsageInput(BaseModel):
+    seconds: float = Field(default=0, ge=0, le=5)
+
+
+@app.post("/api/guest-usage")
+def record_guest_usage(data: GuestUsageInput, uid=Depends(guest_user)):
+    used = actor_store.add_guest_usage(uid, data.seconds, GUEST_TRIAL_SECONDS)
+    return {"paused": used >= GUEST_TRIAL_SECONDS}
 
 
 @app.get("/api/config")
@@ -654,7 +700,8 @@ def sync(data: SyncInput, uid=Depends(user)):
     except (ValueError, ZoneInfoNotFoundError):
         raise HTTPException(422, "Unknown timezone") from None
     user_ref(uid).set({"timezone": data.timezone}, merge=True)
-    process_user(uid, data.timezone)
+    if uid.startswith(("guest_", "local_")):
+        process_user(uid, data.timezone)
     return {"ok": True}
 
 
@@ -666,7 +713,8 @@ def reminders(uid=Depends(user)):
 
 @app.exception_handler(ResourceExhausted)
 async def firestore_quota_error(request: Request, exc: ResourceExhausted):
-    return JSONResponse(status_code=503, content={"detail": "Workspace storage quota is exhausted. Please try again after the quota resets or contact the workspace owner."})
+    note_firestore_quota()
+    return firestore_quota_response()
 
 
 @app.exception_handler(RetryError)

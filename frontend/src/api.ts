@@ -34,12 +34,28 @@ export function ensureGuestId() {
   } catch { guestId = createGuestId() }
   return guestId
 }
+export const firebaseUsageUrl = env.VITE_FIREBASE_PROJECT_ID
+  ? 'https://console.firebase.google.com/project/' + encodeURIComponent(env.VITE_FIREBASE_PROJECT_ID) + '/firestore/usage'
+  : 'https://console.firebase.google.com/'
+let storageRetryAt = 0
+function storageWaitMessage() {
+  return 'Workspace storage quota is exhausted. Check Firebase Firestore usage or try again after the quota resets.'
+}
+let guestRequests = new AbortController()
+let pendingWork = 0
+export function hasPendingWork() { return pendingWork > 0 }
+export function pauseGuestWork() {
+  guestRequests.abort()
+  window.dispatchEvent(new Event('taskpilot:stop-voice'))
+  window.dispatchEvent(new Event('taskpilot:guest-paused'))
+}
 export function setGuestWorkspace(id: string) {
   guestId = validGuestId(id) ? id : ensureGuestId()
   guestModeEnabled = true
+  if (guestRequests.signal.aborted) guestRequests = new AbortController()
   try { localStorage.setItem(GUEST_ID_KEY, guestId) } catch { /* Keep this session usable without browser storage. */ }
 }
-export function setUserWorkspace() { guestModeEnabled = false }
+export function setUserWorkspace() { guestModeEnabled = false; storageRetryAt = 0 }
 export function setLocalSession(token: string) { localSessionToken = token; guestModeEnabled = false }
 export function clearLocalSession() { localSessionToken = ''; guestModeEnabled = false }
 export function guestCache() {
@@ -84,13 +100,25 @@ export async function publicRequest<T>(path: string, body?: unknown, method?: st
 }
 
 export async function request<T>(path: string, body?: unknown, method?: string, timeoutMs = 120000): Promise<T> {
+  const track = guestModeEnabled && path !== '/api/guest-usage'
+  if (track) pendingWork++
+  try { return await requestImpl<T>(path, body, method, timeoutMs) }
+  finally { if (track) pendingWork-- }
+}
+
+async function requestImpl<T>(path: string, body?: unknown, method?: string, timeoutMs = 120000): Promise<T> {
   if (!base) throw new Error('The backend URL is not configured. Please contact the app owner.')
   const actor = await getActorHeaders()
+  if (!guestModeEnabled && Date.now() < storageRetryAt) throw new Error(storageWaitMessage())
   const form = body instanceof FormData
   const verb = method || (body ? 'POST' : 'GET')
   const attempts = verb.toUpperCase() === 'GET' ? 2 : 1
   for (let attempt = 0; attempt < attempts; attempt++) {
     const controller = new AbortController()
+    const guestSignal = guestModeEnabled ? guestRequests.signal : null
+    const stop = () => controller.abort()
+    if (guestSignal?.aborted) throw new Error('Guest access is paused.')
+    guestSignal?.addEventListener('abort', stop)
     const timer = setTimeout(() => controller.abort(), verb.toUpperCase() === 'GET' ? Math.min(timeoutMs, 20000) : timeoutMs)
     try {
       const response = await fetch(base + path, {
@@ -105,6 +133,10 @@ export async function request<T>(path: string, body?: unknown, method?: string, 
       if (!response.ok) {
         const retryAfter = response.headers.get('Retry-After')
         const detail = typeof result.detail === 'string' ? result.detail : 'Request failed. Please try again.'
+        if (response.status === 503 && detail.startsWith('Workspace storage quota')) {
+          const seconds = Number(retryAfter)
+          storageRetryAt = Date.now() + (Number.isFinite(seconds) && seconds > 0 ? seconds : 60) * 1000
+        }
         throw new Error(response.status === 429 && retryAfter ? `${detail} Try again in ${retryAfter} seconds.` : detail)
       }
       if (guestId) mirrorGuest(path, result)
@@ -118,12 +150,31 @@ export async function request<T>(path: string, body?: unknown, method?: string, 
         throw new Error('Cannot reach TaskPilot’s backend. Check your connection and try again shortly.')
       }
       throw error
-    } finally { clearTimeout(timer) }
+    } finally { clearTimeout(timer); guestSignal?.removeEventListener('abort', stop) }
   }
   throw new Error('Cannot reach TaskPilot’s backend. Please try again.')
 }
 
 export async function streamRequest(
+  path: string, body: unknown, onEvent: (event: Record<string, unknown>) => void, signal?: AbortSignal,
+): Promise<void> {
+  const guestSignal = guestModeEnabled ? guestRequests.signal : null
+  const controller = new AbortController()
+  const stop = () => controller.abort()
+  if (guestSignal?.aborted || signal?.aborted) throw new Error('Request paused.')
+  guestSignal?.addEventListener('abort', stop)
+  signal?.addEventListener('abort', stop)
+  const track = guestModeEnabled
+  if (track) pendingWork++
+  try { await streamRequestImpl(path, body, onEvent, controller.signal) }
+  finally {
+    if (track) pendingWork--
+    guestSignal?.removeEventListener('abort', stop)
+    signal?.removeEventListener('abort', stop)
+  }
+}
+
+async function streamRequestImpl(
   path: string,
   body: unknown,
   onEvent: (event: Record<string, unknown>) => void,
@@ -173,8 +224,7 @@ export async function importGuestWorkspace(timezone: string) {
 
 export async function resetGuestWorkspace() {
   await request('/api/guest-data', undefined, 'DELETE')
-  try { localStorage.removeItem(GUEST_TASKS_KEY); localStorage.removeItem(GUEST_FOCUS_KEY); localStorage.removeItem(GUEST_ID_KEY) } catch { /* Remove in-memory identity below either way. */ }
-  guestId = ''
+  try { localStorage.removeItem(GUEST_TASKS_KEY); localStorage.removeItem(GUEST_FOCUS_KEY) } catch { /* Remove in-memory identity below either way. */ }
   return ensureGuestId()
 }
 export type Task = {

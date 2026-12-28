@@ -41,4 +41,4 @@ jobs:
           done
       - name: Run due recurring plans
         working-directory: backend
-        run: python -c "from main import schedule_all, prune_firebase_jobs; schedule_all(); prune_firebase_jobs()"
+        run: python run_scheduler.py

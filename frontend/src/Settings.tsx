@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react'
 import { KeyRound, ShieldCheck, Trash2, UserRound } from 'lucide-react'
-import { request } from './api'
+import { firebaseUsageUrl, request } from './api'
 import { PushNotificationSettings } from './PushNotificationSettings'
 
 type KeyStatus = { configured: boolean; source: 'personal' | 'platform' | 'none'; masked: string | null; embedding_access: boolean | null }
@@ -21,11 +21,25 @@ function accountDate(value?: string) {
 class SettingsBoundary extends React.Component<{ children: React.ReactNode }, { failed: boolean }> {
   state = { failed: false }
   static getDerivedStateFromError() { return { failed: true } }
+  componentDidCatch(error: Error) { console.error('Settings display failed', error) }
   render() {
     if (this.state.failed) return <section className="panel key-settings-panel" role="alert">
       <h2>Settings could not be displayed</h2>
       <p>Your workspace is still available. Retry loading Settings.</p>
       <button className="primary" onClick={() => this.setState({ failed: false })}>Retry Settings</button>
+    </section>
+    return this.props.children
+  }
+}
+
+class NotificationSettingsBoundary extends React.Component<{ children: React.ReactNode }, { failed: boolean }> {
+  state = { failed: false }
+  static getDerivedStateFromError() { return { failed: true } }
+  componentDidCatch(error: Error) { console.error('Notification settings display failed', error) }
+  render() {
+    if (this.state.failed) return <section className="panel key-settings-panel" role="alert">
+      <h2>Web push is unavailable</h2><p>Account settings remain available.</p>
+      <button className="secondary" onClick={() => this.setState({ failed: false })}>Retry notifications</button>
     </section>
     return this.props.children
   }
@@ -37,18 +51,28 @@ function SettingsContent({ account, onSignIn }: { account: AccountDetails; onSig
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState('')
   const [error, setError] = useState('')
-  const load = async () => setStatus(await request<KeyStatus>('/settings/sarvam-key'))
-  useEffect(() => { if (account.kind !== 'guest') void load().catch(e => setError((e as Error).message)) }, [account.kind])
+  const [statusUnavailable, setStatusUnavailable] = useState(false)
+  const load = async () => {
+    try {
+      const result = await request<KeyStatus>('/settings/sarvam-key')
+      if (!result || !['personal', 'platform', 'none'].includes(result.source)) throw new Error('Key status is unavailable.')
+      setStatus(result); setStatusUnavailable(false); setError('')
+    } catch (e) {
+      setStatusUnavailable(true)
+      setError(e instanceof Error ? e.message : 'Key status is unavailable.')
+    }
+  }
+  useEffect(() => { if (account.kind !== 'guest') void load() }, [account.kind])
   async function save(e: React.FormEvent) {
     e.preventDefault(); setBusy(true); setError(''); setMessage('')
     try {
       const next = await request<KeyStatus>('/settings/sarvam-key', { key }, 'PUT')
-      setStatus(next); setKey(''); setMessage('Key validated for EmbeddingGemma 2 and saved encrypted to your account.')
+      setStatus(next); window.dispatchEvent(new Event('taskpilot:key-updated')); setKey(''); setMessage('Key validated for EmbeddingGemma 2 and saved encrypted to your account.')
     } catch (e) { setError((e as Error).message) } finally { setBusy(false) }
   }
   async function remove() {
     setBusy(true); setError(''); setMessage('')
-    try { setStatus(await request<KeyStatus>('/settings/sarvam-key', undefined, 'DELETE')); setMessage('Your personal key was removed.') }
+    try { setStatus(await request<KeyStatus>('/settings/sarvam-key', undefined, 'DELETE')); window.dispatchEvent(new Event('taskpilot:key-updated')); setMessage('Your personal key was removed.') }
     catch (e) { setError((e as Error).message) } finally { setBusy(false) }
   }
   return <>
@@ -64,15 +88,22 @@ function SettingsContent({ account, onSignIn }: { account: AccountDetails; onSig
           {account.firebaseUser?.metadata?.lastSignInTime && <div><dt>Last sign-in</dt><dd>{accountDate(account.firebaseUser.metadata?.lastSignInTime)}</dd></div>}
         </dl>}
     </section>
-    <PushNotificationSettings />
+    <NotificationSettingsBoundary><PushNotificationSettings /></NotificationSettingsBoundary>
     {account.kind !== 'guest' && <section className="panel key-settings-panel">
       <div className="panel-head"><div><div className="eyebrow">SARVAM API ACCESS</div><h2><KeyRound size={20} /> Bring your own key</h2></div>
-        <span className={'pill ' + (status?.source === 'personal' ? 'high' : status?.configured ? 'medium' : 'low')}>{!status ? 'Checking' : status.source === 'personal' ? 'Personal key' : status.source === 'platform' ? 'Workspace key' : 'Not configured'}</span>
+        <span className={'pill ' + (status?.source === 'personal' ? 'high' : status?.configured ? 'medium' : 'low')}>{statusUnavailable ? 'Unavailable' : !status ? 'Checking' : status.source === 'personal' ? 'Personal key' : status.source === 'platform' ? 'Workspace key' : 'Not configured'}</span>
       </div>
+      <p>Get a personal key from Sarvam, then paste it below to unlock AI features. Usage follows your Sarvam plan.</p>
+      <a className="secondary" href="https://indus.sarvam.ai/key-management" target="_blank" rel="noopener noreferrer">Get a Sarvam API key</a>
       <p>Your key is sent directly to the TaskPilot backend over HTTPS, validated there, encrypted at rest, and never returned to this page. Sarvam requests for supported products use your saved key.</p>
       {status?.source === 'personal' && <div className="key-status"><ShieldCheck size={18} /><span>Connected · {status.masked} · EmbeddingGemma 2 access verified</span></div>}
       {status?.source === 'platform' && <div className="key-status"><ShieldCheck size={18} /><span>The workspace currently uses its server-side Sarvam key. Add a personal key to use your account’s key instead.</span></div>}
       {status?.source === 'none' && <div className="key-status">No Sarvam key is configured for this workspace yet.</div>}
+      {statusUnavailable && <div className="key-status" role="status">
+        <span>Key status could not be loaded. Your account details and notification settings remain available.</span>
+        {error.startsWith('Workspace storage quota') && <a href={firebaseUsageUrl} target="_blank" rel="noopener noreferrer">View Firestore usage</a>}
+        <button className="text-btn" type="button" onClick={() => void load()}>Retry status</button>
+      </div>}
       <form className="key-entry-form" onSubmit={save}>
         <label htmlFor="sarvam-api-key">Sarvam API key</label>
         <input id="sarvam-api-key" type="password" autoComplete="new-password" spellCheck={false} value={key} onChange={e => setKey(e.target.value)} placeholder="Paste your Sarvam API key" />

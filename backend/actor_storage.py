@@ -44,6 +44,7 @@ class ActorStore:
         self.guest_seen: dict[str, float] = {}
         with self._db() as db:
             db.execute("CREATE TABLE IF NOT EXISTS actor_docs (uid TEXT NOT NULL, path TEXT NOT NULL, body TEXT NOT NULL, PRIMARY KEY(uid,path))")
+            db.execute("CREATE TABLE IF NOT EXISTS guest_usage (uid TEXT PRIMARY KEY, seconds REAL NOT NULL DEFAULT 0)")
             db.execute("CREATE TABLE IF NOT EXISTS local_accounts (username TEXT PRIMARY KEY, uid TEXT UNIQUE NOT NULL, salt BLOB NOT NULL, digest BLOB NOT NULL, created TEXT NOT NULL)")
 
     @contextmanager
@@ -58,6 +59,19 @@ class ActorStore:
             raise
         finally:
             db.close()
+
+    def guest_usage_seconds(self, uid: str) -> float:
+        with self.lock, self._db() as db:
+            row = db.execute("SELECT seconds FROM guest_usage WHERE uid = ?", (uid,)).fetchone()
+            return float(row["seconds"]) if row else 0.0
+
+    def add_guest_usage(self, uid: str, seconds: float, limit: float) -> float:
+        with self.lock, self._db() as db:
+            db.execute("INSERT OR IGNORE INTO guest_usage (uid, seconds) VALUES (?, 0)", (uid,))
+            db.execute("UPDATE guest_usage SET seconds = MIN(?, seconds + ?) WHERE uid = ?",
+                       (limit, max(0, min(5, seconds)), uid))
+            row = db.execute("SELECT seconds FROM guest_usage WHERE uid = ?", (uid,)).fetchone()
+            return float(row["seconds"])
 
     def _is_guest(self, uid: str) -> bool:
         return uid.startswith("guest_")

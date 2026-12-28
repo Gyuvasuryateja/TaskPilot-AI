@@ -1,8 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
+import { createPortal } from 'react-dom'
 import { EmailAuthProvider, onAuthStateChanged, signInWithEmailAndPassword, createUserWithEmailAndPassword, reauthenticateWithCredential, signOut, updateEmail, updateProfile, type User } from 'firebase/auth'
 import { Activity, ArrowDownRight, ArrowRight, AudioLines, BarChart3, Bell, CalendarDays, Check, CheckCircle2, ChevronDown, ChevronRight, Circle, Clock3, Flame, Home, LayoutDashboard, ListChecks, LogOut, Mic, Moon, Orbit, Plus, RotateCcw, Send, MessageSquareText, Sun, Target, Timer, Volume2, X, ClipboardCheck, BookOpen, Globe, Clapperboard, FileSearch, Settings as SettingsIcon, Menu } from 'lucide-react'
-import { auth, configured, clearLocalSession, ensureGuestId, guestCache, hydrateGuest, importGuestWorkspace, publicRequest, request, resetGuestWorkspace, setGuestWorkspace, setLocalSession, setUserWorkspace, streamRequest, type Task, type FocusLog, type AgentReply } from './api'
+import { auth, configured, hasPendingWork, pauseGuestWork, firebaseUsageUrl, clearLocalSession, ensureGuestId, guestCache, hydrateGuest, importGuestWorkspace, publicRequest, request, resetGuestWorkspace, setGuestWorkspace, setLocalSession, setUserWorkspace, streamRequest, type Task, type FocusLog, type AgentReply } from './api'
 import './style.css'
 import './workspace.css'
 import './immersive.css'
@@ -204,6 +205,7 @@ function App() {
     })
   }, [])
   const openGuest = useCallback((page: Page = 'Overview') => {
+    setRequestedPage(page)
     const id = ensureGuestId()
     setGuestWorkspace(id)
     setGuestIdState(id)
@@ -246,12 +248,72 @@ function App() {
         ? { uid: localUser.uid, displayName: localUser.displayName, email: localUser.email, kind: 'local' }
         : null
   if (loading) screen = <div className="auth-screen">Loading workspace…</div>
-  else if (view === 'workspace' && identity) screen = <Workspace key={identity.uid} user={identity} mode={mode} guestId={guestId} initialPage={requestedPage} onToggleTheme={toggleTheme} theme={theme} onOpenAuth={() => openAuth(requestedPage)} onHome={() => setView('landing')} onSignOut={() => void signOutWorkspace()} onGuestReset={id => { setGuestIdState(id); setGuestWorkspace(id) }} />
+  else if (view === 'workspace' && identity) screen = <Workspace key={identity.uid} user={identity} mode={mode} guestId={guestId} initialPage={requestedPage} onToggleTheme={toggleTheme} theme={theme} onOpenAuth={() => openAuth(requestedPage)} onCreateAccount={() => openAuth(requestedPage, true)} onHome={() => setView('landing')} onSignOut={() => void signOutWorkspace()} onGuestReset={id => { setGuestIdState(id); setGuestWorkspace(id) }} />
   else if (view === 'auth') screen = <AuthScreen initialRegister={startWithSignup} onBack={() => setView('landing')} onGuest={() => openGuest(requestedPage)} onLocalAuth={completeLocalAuth} theme={theme} onToggleTheme={toggleTheme} />
   else screen = <WelcomeSite onOpen={page => openGuest(page)} onSignIn={page => openAuth(page)} theme={theme} onToggleTheme={toggleTheme} />
   return <><AmbientGlow /><ConfettiLayer />{screen}</>
 }
-function Workspace({ user, mode, guestId, initialPage, theme, onToggleTheme, onOpenAuth, onHome, onSignOut, onGuestReset }: { user: WorkspaceIdentity; mode: 'guest' | 'user'; guestId: string; initialPage: Page; theme: 'light' | 'dark'; onToggleTheme: () => void; onOpenAuth: () => void; onHome: () => void; onSignOut: () => void; onGuestReset: (id: string) => void }) {
+function GuestUsageTracker({ onPause }: { onPause: () => void }) {
+  useEffect(() => {
+    let lastActivity = performance.now()
+    let lastTick = performance.now()
+    let voiceActive = false
+    let speaking = false
+    let sending = false
+    let stopped = false
+    const activity = () => { lastActivity = performance.now() }
+    const voice = (event: Event) => { voiceActive = Boolean((event as CustomEvent<{ active: boolean }>).detail?.active) }
+    const playback = (event: Event) => { speaking = Boolean((event as CustomEvent<boolean>).detail) }
+    const visibility = () => { lastTick = performance.now() }
+    const pulse = async (initial = false) => {
+      if (sending || stopped) return
+      const now = performance.now()
+      const elapsed = Math.min(5, Math.max(0, (now - lastTick) / 1000))
+      lastTick = now
+      const active = document.visibilityState === 'visible' &&
+        (now - lastActivity < 60000 || voiceActive || speaking || hasPendingWork())
+      if (!initial && !active) return
+      sending = true
+      try {
+        const result = await request<{ paused: boolean }>('/api/guest-usage', { seconds: initial ? 0 : elapsed }, 'POST', 15000)
+        if (result.paused && !stopped) { stopped = true; onPause() }
+      } catch (error) {
+        if (error instanceof Error && error.message.includes('Guest trial has ended') && !stopped) {
+          stopped = true; onPause()
+        }
+      } finally { sending = false }
+    }
+    const events = ['pointerdown', 'keydown', 'wheel', 'touchstart', 'input']
+    events.forEach(event => window.addEventListener(event, activity, { passive: true }))
+    window.addEventListener('taskpilot:voice-state', voice)
+    window.addEventListener('taskpilot:playback-state', playback)
+    document.addEventListener('visibilitychange', visibility)
+    void pulse(true)
+    const timer = window.setInterval(() => void pulse(), 5000)
+    return () => {
+      stopped = true; clearInterval(timer)
+      events.forEach(event => window.removeEventListener(event, activity))
+      window.removeEventListener('taskpilot:voice-state', voice)
+      window.removeEventListener('taskpilot:playback-state', playback)
+      document.removeEventListener('visibilitychange', visibility)
+    }
+  }, [onPause])
+  return null
+}
+function Workspace({ user, mode, guestId, initialPage, theme, onToggleTheme, onOpenAuth, onHome, onSignOut, onGuestReset, onCreateAccount }: { user: WorkspaceIdentity; mode: 'guest' | 'user'; guestId: string; initialPage: Page; theme: 'light' | 'dark'; onToggleTheme: () => void; onOpenAuth: () => void; onCreateAccount: () => void; onHome: () => void; onSignOut: () => void; onGuestReset: (id: string) => void }) {
+  const [guestPaused, setGuestPaused] = useState(false)
+  const pause = useCallback(() => { pauseGuestWork(); setGuestPaused(true) }, [])
+  const [needsSarvamKey, setNeedsSarvamKey] = useState(false)
+  useEffect(() => {
+    if (mode === 'guest') return
+    let active = true
+    const check = () => void request<{ source: string }>('/settings/sarvam-key')
+      .then(s => { if (active) setNeedsSarvamKey(s.source !== 'personal') })
+      .catch(() => {})
+    check()
+    window.addEventListener('taskpilot:key-updated', check)
+    return () => { active = false; window.removeEventListener('taskpilot:key-updated', check) }
+  }, [mode, user.uid])
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false)
   useEffect(() => {
     if (!mobileMenuOpen) return
@@ -327,6 +389,14 @@ function Workspace({ user, mode, guestId, initialPage, theme, onToggleTheme, onO
     if (page === 'AI agent' && chatLog.current) chatLog.current.scrollTop = chatLog.current.scrollHeight
   }, [conversation, busy, page])
   const [speaking, setSpeaking] = useState(false); const audioRef = useRef<HTMLAudioElement | null>(null); const speechRun = useRef(0)
+  useEffect(() => {
+    const stop = () => { speechRun.current++; audioRef.current?.pause(); setSpeaking(false) }
+    window.addEventListener('taskpilot:guest-paused', stop)
+    return () => window.removeEventListener('taskpilot:guest-paused', stop)
+  }, [])
+  useEffect(() => {
+    window.dispatchEvent(new CustomEvent('taskpilot:playback-state', { detail: speaking }))
+  }, [speaking])
   const [voiceStyle, setVoiceStyle] = useState<'calm' | 'standard' | 'expressive'>('standard')
   const settingsTarget = useRef<'account' | 'notifications' | null>(null)
   const refreshing = useRef(false)
@@ -624,7 +694,8 @@ function Workspace({ user, mode, guestId, initialPage, theme, onToggleTheme, onO
         }}>Apply</button></div>}
     </div>}
   </div>)}</div> : <div className="empty"><ListChecks size={24} /><strong>No tasks here yet</strong><span>Create a task or ask the agent to plan one.</span></div>
-  return <div className={mobileMenuOpen ? 'shell mobile-menu-open' : 'shell'}>
+  return <><div inert={guestPaused} className={mobileMenuOpen ? 'shell mobile-menu-open' : 'shell'}>
+    {mode === 'guest' && !guestPaused && <GuestUsageTracker onPause={pause} />}
     {mobileMenuOpen && <button className="mobile-menu-backdrop" aria-label="Close navigation" onClick={() => setMobileMenuOpen(false)} />}
     <aside id="workspace-sidebar" className="sidebar"><Brand />
       <button className="mobile-menu-close icon-btn" aria-label="Close navigation" onClick={() => setMobileMenuOpen(false)}><X size={20} /></button><div className="voice-agent-host" aria-hidden="true"><VoiceAgentControl language={lang} userId={user.uid} onScheduleCommand={async text => {
@@ -661,12 +732,14 @@ function Workspace({ user, mode, guestId, initialPage, theme, onToggleTheme, onO
     </header>
     <div className="content">
       {error && <div className="error banner" role="alert">{error}
+        {error.startsWith('Workspace storage quota') && <a className="text-btn" href={firebaseUsageUrl} target="_blank" rel="noopener noreferrer">View Firestore usage</a>}
         {/^(Cannot reach TaskPilot’s backend|Workspace storage |Workspace refresh failed|The backend took too long)/.test(error) &&
           <button className="text-btn" onClick={() => { setError(''); void refresh() }}>Retry</button>}
         <button aria-label="Dismiss error" onClick={() => setError('')}><X size={16} /></button></div>}
       {notice && <div className="toast" role="status">{notice}
         {notice === 'Schedule saved. View it in Tasks.' && <button onClick={() => { setPage('Tasks'); setNotice('') }}>View tasks</button>}
         <button title="Read reminder aloud" onClick={() => void speak(notice)}><Volume2 size={15} /></button></div>}
+      {needsSarvamKey && page !== 'Settings' && <div className="notice" role="status"><span>Add your personal Sarvam API key to unlock AI features.</span><button className="text-btn" onClick={() => setPage('Settings')}>Open Settings</button></div>}
       {createdUsername && <div className="notice username-created"><span>Your username is <strong>{createdUsername}</strong>. Use it to sign in next time.</span>
         <button className="text-btn" onClick={() => void navigator.clipboard?.writeText(createdUsername)}>Copy username</button>
         <button className="icon-btn" aria-label="Dismiss username reminder" onClick={() => setCreatedUsername('')}><X size={16} /></button>
@@ -824,6 +897,13 @@ function Workspace({ user, mode, guestId, initialPage, theme, onToggleTheme, onO
       <div className="button-row modal-actions"><button className="secondary" disabled={importBusy} onClick={skipGuestImport}>Skip</button><button className="primary" disabled={importBusy} onClick={() => void importGuestData()}>{importBusy ? 'Importing…' : 'Import'}</button></div>
     </div></div>}
   </div>
+    {guestPaused && createPortal(<div className="overlay"><div className="modal" role="dialog" aria-modal="true" aria-labelledby="guest-pause-title">
+      <div className="eyebrow">GUEST ACCESS PAUSED</div><h2 id="guest-pause-title">Continue with your account</h2>
+      <p>You have used your five minutes of guest access. Create an account or sign in, then add your Sarvam API key in Settings to continue.</p>
+      <div className="button-row modal-actions"><button className="primary" onClick={onCreateAccount}>Create account</button>
+      <button className="secondary" onClick={onOpenAuth}>Sign in</button></div>
+    </div></div>, document.body)}
+  </>
 }
 
 function TaskModal({ close, saved }: { close: () => void; saved: () => Promise<void> }) {
