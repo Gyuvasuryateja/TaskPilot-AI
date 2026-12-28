@@ -4,6 +4,7 @@ import { createPortal } from 'react-dom'
 import { EmailAuthProvider, onAuthStateChanged, signInWithEmailAndPassword, createUserWithEmailAndPassword, reauthenticateWithCredential, signOut, updateEmail, updateProfile, type User } from 'firebase/auth'
 import { Activity, ArrowDownRight, ArrowRight, AudioLines, BarChart3, Bell, CalendarDays, Check, CheckCircle2, ChevronDown, ChevronRight, Circle, Clock3, Flame, Home, LayoutDashboard, ListChecks, LogOut, Mic, Moon, Orbit, Plus, RotateCcw, Send, MessageSquareText, Sun, Target, Timer, Volume2, X, ClipboardCheck, BookOpen, Globe, Clapperboard, FileSearch, Settings as SettingsIcon, Menu } from 'lucide-react'
 import { auth, configured, hasPendingWork, pauseGuestWork, firebaseUsageUrl, clearLocalSession, ensureGuestId, guestCache, hydrateGuest, importGuestWorkspace, publicRequest, request, resetGuestWorkspace, setGuestWorkspace, setLocalSession, setUserWorkspace, streamRequest, type Task, type FocusLog, type AgentReply } from './api'
+import { ensureUserProfile, signInWithGoogle } from './firebase'
 import './style.css'
 import './workspace.css'
 import './immersive.css'
@@ -168,6 +169,29 @@ function AuthScreen({ onBack, onGuest, onLocalAuth, initialRegister = false, the
       <h1>{register ? 'Create your workspace' : 'Welcome to TaskPilot'}</h1>
       <p>Turn your intentions into a clear plan of action. Use a username and password to access your workspace.</p>
       {!configured && <div className="notice">Accounts use secure server-side username and password authentication. Your password is never stored in this browser.</div>}
+      <button type="button" className="secondary google-auth-btn" disabled={busy} onClick={async () => {
+        setBusy(true); setError('')
+        try { await signInWithGoogle() }
+        catch (err) {
+          const code = (err as { code?: string }).code
+          setError(code === 'auth/popup-closed-by-user'
+            ? 'Google sign-in was cancelled.'
+            : code === 'auth/popup-blocked'
+              ? 'Popup was blocked by your browser. Allow popups for this site and try again.'
+              : code === 'auth/unauthorized-domain'
+                ? 'This domain is not yet authorized in Firebase Authentication.'
+                : err instanceof Error ? err.message : 'Unable to sign in with Google. Please try again.')
+        } finally { setBusy(false) }
+      }}>
+        <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true">
+          <path fill="#4285F4" d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17z" />
+          <path fill="#34A853" d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.14C3.26 21.3 7.31 24 12 24z" />
+          <path fill="#FBBC05" d="M5.28 14.24c-.24-.72-.38-1.49-.38-2.24s.14-1.52.38-2.24V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.99-3.14z" />
+          <path fill="#EA4335" d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96z" />
+        </svg>
+        <span>Continue with Google</span>
+      </button>
+      <div className="auth-divider"><span>or use username and password</span></div>
       <form onSubmit={submit}><label>Username<input autoComplete="username" required maxLength={register ? 20 : 25} value={username} onChange={e => setUsername(e.target.value)} placeholder={register ? 'Choose a username' : 'Your full username'} /></label>
         <label>Password<input type="password" required minLength={6} value={password} onChange={e => setPassword(e.target.value)} placeholder="Your password" /></label>
         {register && <small className="auth-help">Use 3–20 letters, numbers or underscores. TaskPilot adds _ plus four random letters or numbers; save the full username shown after signup.</small>}
@@ -199,7 +223,13 @@ function App() {
     if (!auth) { setLoading(false); return }
     return onAuthStateChanged(auth, u => {
       setUser(u)
-      if (u) { setLocalUser(null); setUserWorkspace(); setMode('user'); setView('workspace') }
+      if (u) {
+        setLocalUser(null)
+        setUserWorkspace()
+        setMode('user')
+        setView('workspace')
+        void ensureUserProfile(u, zone).catch(() => undefined)
+      }
       else setView(current => current === 'workspace' ? 'landing' : current)
       setLoading(false)
     })
@@ -335,7 +365,8 @@ function Workspace({ user, mode, guestId, initialPage, theme, onToggleTheme, onO
   const [notice, setNotice] = useState(''); const [lang, setLang] = useState('en-IN')
   const [claimUsername, setClaimUsername] = useState(''); const [claimPassword, setClaimPassword] = useState('')
   const [claimBusy, setClaimBusy] = useState(false); const [claimError, setClaimError] = useState('')
-  const needsUsernameClaim = !!user.firebaseUser && !!user.email && !user.email.endsWith('@taskpilot.local')
+  const isGoogleUser = Boolean(user.firebaseUser?.providerData?.some(p => p.providerId === 'google.com'))
+  const needsUsernameClaim = !!user.firebaseUser && !isGoogleUser && !!user.email && !user.email.endsWith('@taskpilot.local')
   async function saveUsername(e: React.FormEvent) {
     e.preventDefault()
     if (!auth || !user.firebaseUser || !user.email) return
@@ -947,4 +978,15 @@ function Analytics({ tasks, logs, streak }: { tasks: Task[]; logs: FocusLog[]; s
       <p>{tasks.reduce((n, t) => n + (t.reschedules || 0), 0)} automatically rescheduled slots. A slot is counted when it remains pending 25 minutes after its start.</p>
     </section></>
 }
-createRoot(document.getElementById('root')!).render(<App />)
+class AppErrorBoundary extends React.Component<{ children: React.ReactNode }, { message: string }> {
+  state = { message: '' }
+  static getDerivedStateFromError(error: Error) { return { message: error.message || 'Something went wrong.' } }
+  componentDidCatch(error: Error) { console.error('Workspace error boundary caught:', error) }
+  render() {
+    if (this.state.message) {
+      return <main className="auth-screen"><div className="auth-card" role="alert"><h1>Workspace interrupted</h1><p>An unexpected error occurred while talking to your workspace. Please reload or sign in again.</p><div className="error">{this.state.message}</div><button className="primary" onClick={() => window.location.reload()}>Reload TaskPilot</button></div></main>
+    }
+    return this.props.children
+  }
+}
+createRoot(document.getElementById('root')!).render(<AppErrorBoundary><App /></AppErrorBoundary>)

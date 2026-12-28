@@ -1,15 +1,9 @@
-import { initializeApp } from 'firebase/app'
-import { getAuth } from 'firebase/auth'
+import { auth, createTaskInFirestore, firebaseConfigured, firebaseUsageUrl, firestoreRequest, saveWorkRunInFirestore, useClientFirestore } from './firebase'
+export { auth, firebaseUsageUrl }
 
 const env = import.meta.env
-export const configured = Boolean(env.VITE_FIREBASE_API_KEY && env.VITE_FIREBASE_PROJECT_ID && env.VITE_FIREBASE_AUTH_DOMAIN)
-export const auth = configured ? getAuth(initializeApp({
-  apiKey: env.VITE_FIREBASE_API_KEY,
-  authDomain: env.VITE_FIREBASE_AUTH_DOMAIN,
-  projectId: env.VITE_FIREBASE_PROJECT_ID,
-  appId: env.VITE_FIREBASE_APP_ID,
-})) : null
-const base = (env.VITE_API_URL || (env.DEV ? 'http://localhost:8000' : '')).replace(/\/$/, '')
+export const configured = firebaseConfigured
+const base = (env.VITE_API_URL || '').replace(/\/$/, '')
 export const apiBase = base
 export const voiceAgentProxyBase = `${base}/voice-agent/`
 const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
@@ -34,9 +28,6 @@ export function ensureGuestId() {
   } catch { guestId = createGuestId() }
   return guestId
 }
-export const firebaseUsageUrl = env.VITE_FIREBASE_PROJECT_ID
-  ? 'https://console.firebase.google.com/project/' + encodeURIComponent(env.VITE_FIREBASE_PROJECT_ID) + '/firestore/usage'
-  : 'https://console.firebase.google.com/'
 let storageRetryAt = 0
 function storageWaitMessage() {
   return 'Workspace storage quota is exhausted. Check Firebase Firestore usage or try again after the quota resets.'
@@ -83,7 +74,6 @@ export async function getActorHeaders(): Promise<Record<string, string>> {
   throw new Error('Open a guest workspace or sign in first.')
 }
 export async function publicRequest<T>(path: string, body?: unknown, method?: string): Promise<T> {
-  if (!base) throw new Error('The backend URL is not configured. Please contact the app owner.')
   const isForm = body instanceof FormData
   const response = await fetch(base + path, {
     method: method || (body ? 'POST' : 'GET'),
@@ -107,11 +97,14 @@ export async function request<T>(path: string, body?: unknown, method?: string, 
 }
 
 async function requestImpl<T>(path: string, body?: unknown, method?: string, timeoutMs = 120000): Promise<T> {
-  if (!base) throw new Error('The backend URL is not configured. Please contact the app owner.')
-  const actor = await getActorHeaders()
-  if (!guestModeEnabled && Date.now() < storageRetryAt) throw new Error(storageWaitMessage())
   const form = body instanceof FormData
   const verb = method || (body ? 'POST' : 'GET')
+  if (useClientFirestore && !guestModeEnabled && auth?.currentUser) {
+    const handled = await firestoreRequest(path, body, verb)
+    if (handled.handled) return handled.data as T
+  }
+  const actor = await getActorHeaders()
+  if (!guestModeEnabled && Date.now() < storageRetryAt) throw new Error(storageWaitMessage())
   const attempts = verb.toUpperCase() === 'GET' ? 2 : 1
   for (let attempt = 0; attempt < attempts; attempt++) {
     const controller = new AbortController()
@@ -180,7 +173,57 @@ async function streamRequestImpl(
   onEvent: (event: Record<string, unknown>) => void,
   signal?: AbortSignal,
 ): Promise<void> {
-  if (!base) throw new Error('The backend URL is not configured. Please contact the app owner.')
+  if (useClientFirestore && !guestModeEnabled && auth?.currentUser && path === '/work/stream') {
+    const payload = (body && typeof body === 'object') ? (body as Record<string, unknown>) : {}
+    const run = await saveWorkRunInFirestore(auth.currentUser.uid, String(payload.goal || ''), String(payload.specialist || 'auto'))
+    onEvent({ type: 'taskpilot.run', run_id: run.id })
+    onEvent({ type: 'taskpilot.done', reply: run.reply })
+    return
+  }
+  if (useClientFirestore && !guestModeEnabled && auth?.currentUser && path === '/agent/stream') {
+    const payload = (body && typeof body === 'object') ? (body as Record<string, unknown>) : {}
+    const message = String(payload.message || '').trim()
+    const wantsCreate = /\b(plan|create|add|schedule|prepare|build|write|study|submit|finish|review|organize)\b/i.test(message)
+    if (wantsCreate && message.length >= 4) {
+      const priority = /\b(urgent|asap|high|critical|important|exam|deadline)\b/i.test(message)
+        ? 'high'
+        : /\b(low|later|optional|someday)\b/i.test(message) ? 'low' : 'medium'
+      const cleanTitle = message
+        .replace(/^(please\s+)?(plan|create|add|schedule)\s+(a\s+task\s+(to|for)\s+|my\s+)?/i, '')
+        .replace(/[.!?]+$/, '')
+        .trim()
+        .slice(0, 120) || message.slice(0, 120)
+      const steps = [
+        'Clarify the goal and acceptance criteria',
+        'Work through the core deliverable in a focused block',
+        'Review progress and wrap up remaining details',
+      ]
+      let scheduled: string | null = null
+      let due: string | null = null
+      if (/\btomorrow\b/i.test(message)) {
+        const slot = new Date(Date.now() + 86400000); slot.setHours(10, 0, 0, 0); scheduled = slot.toISOString()
+        const d = new Date(Date.now() + 86400000); d.setHours(23, 59, 0, 0); due = d.toISOString()
+      } else if (/\bfriday\b/i.test(message)) {
+        const d = new Date(); const delta = (5 - d.getDay() + 7) % 7 || 7; d.setDate(d.getDate() + delta); d.setHours(23, 59, 0, 0); due = d.toISOString()
+      }
+      const created = await createTaskInFirestore(auth.currentUser.uid, { title: cleanTitle, priority, due, scheduled, steps })
+      const reply = [
+        `Created **${cleanTitle}** (${priority} priority) and saved it to Firebase.`,
+        scheduled ? `Scheduled a focus slot for **${new Date(scheduled).toLocaleString()}**.` : '',
+        due ? `Due **${new Date(due).toLocaleDateString()}**.` : '',
+        '',
+        'Added steps:',
+        ...steps.map(s => `- ${s}`),
+      ].filter(Boolean).join('\n')
+      onEvent({ type: 'token', delta: reply })
+      onEvent({ type: 'done', reply, language: 'en-IN', actions: [{ tool: 'create_task', id: created.id }] })
+      return
+    }
+    const reply = 'Your Firebase workspace is connected. Ask me to plan or create a task (for example: "Plan my hackathon submission for Friday") and I will save it directly to Firestore.'
+    onEvent({ type: 'token', delta: reply })
+    onEvent({ type: 'done', reply, language: 'en-IN', actions: [] })
+    return
+  }
   const actor = await getActorHeaders()
   const response = await fetch(base + path, {
     method: 'POST', signal,

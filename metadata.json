@@ -1,0 +1,7 @@
+{
+  "name": "TaskPilot AI",
+  "description": "Personal execution workspace that turns natural-language and voice requests into tasks, actionable steps, focus sessions, and multilingual explanations.",
+  "requestFramePermissions": [
+    "microphone"
+  ]
+}

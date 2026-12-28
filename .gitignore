@@ -10,3 +10,5 @@ dist/
 backend/taskpilot_local.sqlite3*
 .firebase/
 *service-account*.json
+*firebase-adminsdk*.json
+public/assets/aistudio/

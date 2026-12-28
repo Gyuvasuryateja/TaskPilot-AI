@@ -1,0 +1,241 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private user account profile owned strictly by the authenticated user.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "maxLength": 120 },
+        "email": { "type": "string", "format": "email", "maxLength": 254 },
+        "timezone": { "type": "string", "maxLength": 100 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "displayName", "timezone", "createdAt", "updatedAt"]
+    },
+    "Task": {
+      "title": "Task",
+      "description": "A user task with priority, optional deadline/schedule, and bounded checklist steps.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 300 },
+        "priority": { "type": "string", "enum": ["low", "medium", "high"] },
+        "status": { "type": "string", "enum": ["pending", "completed"] },
+        "due": { "type": "string", "maxLength": 64 },
+        "scheduled": { "type": "string", "maxLength": 64 },
+        "steps": { "type": "array" },
+        "steps_done": { "type": "array" },
+        "created": { "type": "string", "maxLength": 64 },
+        "completed": { "type": "string", "maxLength": 64 },
+        "reschedules": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "title", "priority", "status", "steps", "steps_done", "created", "reschedules", "createdAt", "updatedAt"]
+    },
+    "FocusLog": {
+      "title": "FocusLog",
+      "description": "A completed focus sprint entry.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "seconds": { "type": "integer" },
+        "created": { "type": "string", "maxLength": 64 },
+        "task_id": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "seconds", "created", "createdAt"]
+    },
+    "Reminder": {
+      "title": "Reminder",
+      "description": "Daily in-app workspace reminder.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "message": { "type": "string", "minLength": 1, "maxLength": 500 },
+        "created": { "type": "string", "maxLength": 64 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "message", "created", "createdAt"]
+    },
+    "WorkspaceSettings": {
+      "title": "WorkspaceSettings",
+      "description": "Per-user workspace preferences, Twin baseline hours, and persistent memory.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "timezone": { "type": "string", "maxLength": 100 },
+        "weeklyFocusHours": { "type": "number" },
+        "workMemory": { "type": "string", "maxLength": 10000 },
+        "remindedDay": { "type": "string", "maxLength": 20 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "timezone", "createdAt", "updatedAt"]
+    },
+    "TwinRun": {
+      "title": "TwinRun",
+      "description": "Saved Digital Twin workload simulation.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "scenario": { "type": "string", "minLength": 1, "maxLength": 2000 },
+        "prism_choice": { "type": "string", "maxLength": 64 },
+        "summary": { "type": "string", "maxLength": 2000 },
+        "payload": { "type": "object" },
+        "applied": { "type": "boolean" },
+        "created": { "type": "string", "maxLength": 64 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "scenario", "prism_choice", "summary", "payload", "applied", "created", "createdAt", "updatedAt"]
+    },
+    "WorkRun": {
+      "title": "WorkRun",
+      "description": "Saved Cowork command center run.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "goal": { "type": "string", "minLength": 1, "maxLength": 2000 },
+        "status": { "type": "string", "enum": ["awaiting_approval", "running", "paused", "completed", "cancelled", "failed"] },
+        "specialist": { "type": "string", "maxLength": 80 },
+        "reply": { "type": "string", "maxLength": 8000 },
+        "tasks": { "type": "array" },
+        "events": { "type": "array" },
+        "task_ids": { "type": "array" },
+        "created": { "type": "string", "maxLength": 64 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "goal", "status", "specialist", "reply", "tasks", "events", "created", "createdAt", "updatedAt"]
+    },
+    "WorkSkill": {
+      "title": "WorkSkill",
+      "description": "Reusable user-defined workflow skill.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "trigger": { "type": "string", "maxLength": 300 },
+        "instructions": { "type": "string", "maxLength": 4000 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "name", "trigger", "instructions", "createdAt"]
+    },
+    "WorkKnowledge": {
+      "title": "WorkKnowledge",
+      "description": "Saved knowledge note for retrieval.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "source": { "type": "string", "maxLength": 120 },
+        "body": { "type": "string", "maxLength": 10000 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "title", "source", "body", "createdAt"]
+    },
+    "WorkSchedule": {
+      "title": "WorkSchedule",
+      "description": "Recurring Cowork automation schedule.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "goal": { "type": "string", "minLength": 1, "maxLength": 1500 },
+        "time": { "type": "string", "maxLength": 10 },
+        "weekdays": { "type": "array" },
+        "timezone": { "type": "string", "maxLength": 100 },
+        "enabled": { "type": "boolean" },
+        "last_run_key": { "type": "string", "maxLength": 64 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "name", "goal", "time", "weekdays", "timezone", "enabled", "createdAt", "updatedAt"]
+    },
+    "ResearchReport": {
+      "title": "ResearchReport",
+      "description": "Saved web research report with citations.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "topic": { "type": "string", "minLength": 1, "maxLength": 1500 },
+        "status": { "type": "string", "enum": ["starting", "running", "completed", "needs_review", "failed"] },
+        "report": { "type": "string", "maxLength": 20000 },
+        "error": { "type": "string", "maxLength": 1000 },
+        "sources": { "type": "array" },
+        "created": { "type": "string", "maxLength": 64 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "topic", "status", "sources", "created", "createdAt"]
+    },
+    "ResearchSchedule": {
+      "title": "ResearchSchedule",
+      "description": "Daily recurring research report schedule.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "topic": { "type": "string", "minLength": 1, "maxLength": 1500 },
+        "time": { "type": "string", "maxLength": 10 },
+        "timezone": { "type": "string", "maxLength": 100 },
+        "enabled": { "type": "boolean" },
+        "last_run": { "type": "string", "maxLength": 64 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "topic", "time", "timezone", "enabled", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Owner-only user profile document (isolates PII such as email)."
+    },
+    "/users/{userId}/tasks/{taskId}": {
+      "schema": { "$ref": "#/entities/Task" },
+      "description": "Tasks belonging to the authenticated user."
+    },
+    "/users/{userId}/focus/{focusId}": {
+      "schema": { "$ref": "#/entities/FocusLog" },
+      "description": "Focus sprint history for the authenticated user."
+    },
+    "/users/{userId}/reminders/{reminderId}": {
+      "schema": { "$ref": "#/entities/Reminder" },
+      "description": "Daily in-app reminders for the authenticated user."
+    },
+    "/users/{userId}/settings/{settingId}": {
+      "schema": { "$ref": "#/entities/WorkspaceSettings" },
+      "description": "User workspace preferences and persistent memory."
+    },
+    "/users/{userId}/twinRuns/{runId}": {
+      "schema": { "$ref": "#/entities/TwinRun" },
+      "description": "Digital Twin workload simulations owned by the user."
+    },
+    "/users/{userId}/workRuns/{runId}": {
+      "schema": { "$ref": "#/entities/WorkRun" },
+      "description": "Cowork agent run history owned by the user."
+    },
+    "/users/{userId}/workSkills/{skillId}": {
+      "schema": { "$ref": "#/entities/WorkSkill" },
+      "description": "Reusable skills owned by the user."
+    },
+    "/users/{userId}/workKnowledge/{docId}": {
+      "schema": { "$ref": "#/entities/WorkKnowledge" },
+      "description": "Saved knowledge notes owned by the user."
+    },
+    "/users/{userId}/workSchedules/{scheduleId}": {
+      "schema": { "$ref": "#/entities/WorkSchedule" },
+      "description": "Recurring Cowork schedules owned by the user."
+    },
+    "/users/{userId}/researchReports/{reportId}": {
+      "schema": { "$ref": "#/entities/ResearchReport" },
+      "description": "Saved research reports owned by the user."
+    },
+    "/users/{userId}/researchSchedules/{scheduleId}": {
+      "schema": { "$ref": "#/entities/ResearchSchedule" },
+      "description": "Daily research schedules owned by the user."
+    }
+  }
+}
