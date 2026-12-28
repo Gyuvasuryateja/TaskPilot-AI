@@ -53,13 +53,13 @@ def sources_from(rows):
     return sources
 
 
-def start_report(uid, ref, topic, language, languages, schedule_id=None):
+def start_report(uid, ref, topic, language, languages, schedule_id=None, key_resolver=None):
     ref.set({"topic": topic, "language": language, "status": "starting", "created": datetime.now(UTC),
              "schedule_id": schedule_id})
     try:
         aid = agent_id()
         session = managed_request("POST", "/v1/conversations", {
-            "agentId": aid, "endUserId": uid, "title": "TaskPilot research report"})
+            "agentId": aid, "endUserId": uid, "title": "TaskPilot research report"}, uid=uid, key_resolver=key_resolver)
         session_id = session.get("id")
         if not session_id:
             raise ValueError("Missing session ID")
@@ -74,18 +74,21 @@ def start_report(uid, ref, topic, language, languages, schedule_id=None):
         response = managed_request("POST", "/v1/responses", {
             "id": session_id, "agentId": aid, "stream": False,
             "message": {"id": str(uuid.uuid4()), "role": "user", "parts": [{"type": "text", "text": prompt}]},
-        })
+        }, uid=uid, key_resolver=key_resolver)
         response_id = response.get("responseId") or response.get("response_id")
         if not response_id:
             raise ValueError("Missing response ID")
         ref.update({"status": "running", "session_id": session_id, "response_id": response_id})
+    except HTTPException as exc:
+        ref.update({"status": "failed", "error": str(exc.detail)})
+        raise
     except Exception as exc:
         log.warning("Research start failed (%s)", type(exc).__name__)
         ref.update({"status": "failed", "error": "Could not start research. Check the Managed Agent configuration and access."})
         raise HTTPException(502, "Could not start research. Check the Managed Agent configuration and access.") from None
 
 
-def poll_report(ref):
+def poll_report(ref, uid=None, key_resolver=None):
     row = ref.get().to_dict() or {}
     if row.get("status") != "running":
         return
@@ -94,14 +97,14 @@ def poll_report(ref):
         return
     path = f"/v1/conversations/{session_id}/responses/{response_id}"
     try:
-        status = managed_request("GET", path + "/status")
+        status = managed_request("GET", path + "/status", uid=uid, key_resolver=key_resolver)
         state = status.get("status") if isinstance(status, dict) else None
         if state == "in_progress":
             return
         if state != "completed":
             ref.update({"status": "failed", "error": "Sarvam research stopped or needs additional approval.", "finished": datetime.now(UTC)})
             return
-        result = managed_request("GET", path)
+        result = managed_request("GET", path, uid=uid, key_resolver=key_resolver)
         parts = [part.get("text", "") for message in result.get("output", []) if isinstance(message, dict)
                  for part in message.get("parts", []) if isinstance(part, dict) and part.get("type") == "text"]
         report = "\n".join(str(p) for p in parts).strip()[:50000]
@@ -118,10 +121,10 @@ def poll_report(ref):
             ref.update({"status": "failed", "error": "Research status could not be retrieved within two hours."})
 
 
-def research_tick(uid, user_ref, languages):
+def research_tick(uid, user_ref, languages, key_resolver=None):
     root = user_ref(uid)
     for doc in root.collection("research_reports").where("status", "==", "running").limit(50).stream():
-        poll_report(doc.reference)
+        poll_report(doc.reference, uid=uid, key_resolver=key_resolver)
     for doc in root.collection("research_schedules").where("enabled", "==", True).stream():
         row = doc.to_dict()
         try:
@@ -141,14 +144,14 @@ def research_tick(uid, user_ref, languages):
                     continue
                 raise
             try:
-                start_report(uid, run, row["topic"], row["language"], languages, doc.id)
+                start_report(uid, run, row["topic"], row["language"], languages, doc.id, key_resolver=key_resolver)
             finally:
                 doc.reference.update({"last_run": due.isoformat()})
         except Exception as exc:
             log.warning("Research schedule processing failed (%s)", type(exc).__name__)
 
 
-def create_research_router(signed_in_user, user_ref, languages):
+def create_research_router(signed_in_user, user_ref, languages, key_resolver=None):
     router = APIRouter(prefix="/research", tags=["Research reports"])
 
     def validate_language(language):
@@ -159,7 +162,7 @@ def create_research_router(signed_in_user, user_ref, languages):
     def create_report(data: ResearchInput, uid=Depends(signed_in_user)):
         validate_language(data.language)
         ref = user_ref(uid).collection("research_reports").document()
-        start_report(uid, ref, data.topic.strip(), data.language, languages)
+        start_report(uid, ref, data.topic.strip(), data.language, languages, key_resolver=key_resolver)
         return {"id": ref.id, "status": "running"}
 
     @router.get("/reports")
@@ -167,7 +170,7 @@ def create_research_router(signed_in_user, user_ref, languages):
         docs = list(user_ref(uid).collection("research_reports").order_by("created", direction="DESCENDING").limit(50).stream())
         out = []
         for doc in docs:
-            poll_report(doc.reference)
+            poll_report(doc.reference, uid=uid, key_resolver=key_resolver)
             row = doc.reference.get().to_dict() or {}
             out.append({"id": doc.id, **{k: row.get(k) for k in ("topic", "language", "status", "created", "finished", "report", "sources", "error")}})
         return out

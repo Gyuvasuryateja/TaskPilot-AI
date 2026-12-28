@@ -2,9 +2,9 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { createPortal } from 'react-dom'
 import { onAuthStateChanged, signOut, type User } from 'firebase/auth'
-import { Activity, ArrowDownRight, ArrowRight, AudioLines, BarChart3, Bell, CalendarDays, Check, CheckCircle2, ChevronDown, ChevronRight, Circle, Clock3, Flame, Home, LayoutDashboard, ListChecks, LogOut, Mic, Moon, Orbit, Plus, RotateCcw, Send, MessageSquareText, Sun, Target, Timer, Volume2, X, ClipboardCheck, BookOpen, Globe, Clapperboard, FileSearch, Settings as SettingsIcon, Menu } from 'lucide-react'
+import { Activity, ArrowDownRight, ArrowRight, AudioLines, BarChart3, Bell, CalendarDays, Check, CheckCircle2, ChevronDown, ChevronRight, Circle, Clock3, Flame, Home, LayoutDashboard, ListChecks, LogOut, Mail, Mic, Moon, Orbit, Plus, RotateCcw, Send, MessageSquareText, Sun, Target, Timer, Volume2, X, ClipboardCheck, BookOpen, Globe, Clapperboard, FileSearch, Settings as SettingsIcon, Menu } from 'lucide-react'
 import { auth, pauseGuestWork, firebaseUsageUrl, ensureGuestId, guestCache, hydrateGuest, importGuestWorkspace, request, resetGuestWorkspace, setGuestWorkspace, setUserWorkspace, streamRequest, type Task, type FocusLog, type AgentReply } from './api'
-import { ensureUserProfile, signInWithGoogle } from './firebase'
+import { clearGmailAccessToken, ensureUserProfile, signInWithGoogle } from './firebase'
 import './style.css'
 import './workspace.css'
 import './immersive.css'
@@ -21,12 +21,13 @@ import { CoworkCommandCenter } from './CoworkCommandCenter'
 import { DigitalTwin } from './DigitalTwin'
 import { Settings } from './Settings'
 import { ResearchReports } from './ResearchReports'
+import { MailIntelligence } from './MailIntelligence'
 import './research.css'
 import './mobile.css'
 import { WelcomeSite } from './WelcomeSite'
 import { AmbientGlow, ConfettiLayer, CountUp, TiltFrame, fireConfetti, handleSpotlightMove } from './Effects'
 
-type Page = 'Research reports' | 'Overview' | 'Tasks' | 'Analytics' | 'Settings' | 'Digital Twin' | 'AI agent' | 'Voice assistant' | 'Book Assistant' | 'Website Assistant' | 'Study media'
+type Page = 'Research reports' | 'Overview' | 'Tasks' | 'Mail Intelligence' | 'Analytics' | 'Settings' | 'Digital Twin' | 'AI agent' | 'Voice assistant' | 'Book Assistant' | 'Website Assistant' | 'Study media'
 const languages = [
   ['en-IN', 'English'], ['bn-IN', 'Bengali · বাংলা'], ['gu-IN', 'Gujarati · ગુજરાતી'],
   ['hi-IN', 'Hindi · हिन्दी'], ['kn-IN', 'Kannada · ಕನ್ನಡ'], ['ml-IN', 'Malayalam · മലയാളം'],
@@ -36,6 +37,7 @@ const languages = [
 const languageOptions = () => languages.map(([code, name]) => <option key={code} value={code}>{name}</option>)
 const nav = [
   { name: 'Overview' as Page, icon: LayoutDashboard }, { name: 'Tasks' as Page, icon: ListChecks },
+  { name: 'Mail Intelligence' as Page, icon: Mail },
   { name: 'Analytics' as Page, icon: BarChart3 },
   { name: 'Digital Twin' as Page, icon: Orbit },
   { name: 'Settings' as Page, icon: SettingsIcon },
@@ -46,8 +48,8 @@ const nav = [
   { name: 'Website Assistant' as Page, icon: Globe },
   { name: 'Study media' as Page, icon: Clapperboard },
 ]
-const workspaceNav = nav.slice(0, 6)
-const assistantNav = nav.slice(6)
+const workspaceNav = nav.slice(0, 7)
+const assistantNav = nav.slice(7)
 const day = (v: string | Date) => new Date(v).toLocaleDateString()
 const dateText = (v: string | null) => v ? new Date(v).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : 'Unscheduled'
 const zone = Intl.DateTimeFormat().resolvedOptions().timeZone
@@ -154,7 +156,10 @@ function App() {
         setView('workspace')
         void ensureUserProfile(u, zone).catch(() => undefined)
       }
-      else setView(current => current === 'workspace' ? 'landing' : current)
+      else {
+        clearGmailAccessToken()
+        setView(current => current === 'workspace' ? 'landing' : current)
+      }
       setLoading(false)
     })
   }, [])
@@ -171,6 +176,7 @@ function App() {
     setView('auth')
   }, [])
   const signOutWorkspace = useCallback(async () => {
+    clearGmailAccessToken()
     if (user && auth) { await signOut(auth); return }
     setView('landing')
   }, [user])
@@ -765,6 +771,7 @@ function Workspace({ user, mode, guestId, initialPage, theme, onToggleTheme, onO
       {page === 'Digital Twin' && <DigitalTwin timezone={zone} />}
       {page === 'Settings' && <Settings account={user} onSignIn={onOpenAuth} />}
       {page === 'Research reports' && <ResearchReports timezone={zone} language={lang} guest={mode === 'guest'} onSignIn={onOpenAuth} />}
+      {page === 'Mail Intelligence' && <MailIntelligence accessMode={mode} userEmail={user.email} onOpenAuth={onOpenAuth} onTaskCreated={refresh} />}
       {page === 'Analytics' && <Analytics tasks={tasks} logs={logs} streak={streak} />}
       </div>
     </div></main>

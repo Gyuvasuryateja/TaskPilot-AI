@@ -97,8 +97,7 @@ function SettingsContent({ account, onSignIn }: { account: AccountDetails; onSig
       <a className="secondary" href="https://indus.sarvam.ai/key-management" target="_blank" rel="noopener noreferrer">Get a Sarvam API key</a>
       <p>Your key is sent directly to the TaskPilot backend over HTTPS, validated there, encrypted at rest, and never returned to this page. Sarvam requests for supported products use your saved key.</p>
       {status?.source === 'personal' && <div className="key-status"><ShieldCheck size={18} /><span>Connected · {status.masked} · EmbeddingGemma 2 access verified</span></div>}
-      {status?.source === 'platform' && <div className="key-status"><ShieldCheck size={18} /><span>The workspace currently uses its server-side Sarvam key. Add a personal key to use your account’s key instead.</span></div>}
-      {status?.source === 'none' && <div className="key-status">No Sarvam key is configured for this workspace yet.</div>}
+      {status?.source === 'none' && <div className="key-status">No personal Sarvam API key saved yet. Signed-in accounts require their own key to use AI features.</div>}
       {statusUnavailable && <div className="key-status" role="status">
         <span>Key status could not be loaded. Your account details and notification settings remain available.</span>
         {error.startsWith('Workspace storage quota') && <a href={firebaseUsageUrl} target="_blank" rel="noopener noreferrer">View Firestore usage</a>}

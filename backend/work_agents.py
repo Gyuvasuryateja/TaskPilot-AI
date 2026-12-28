@@ -74,15 +74,22 @@ class ScheduleInput(BaseModel):
     enabled: bool = True
 
 
-def managed_key():
-    key = os.getenv("SARVAM_MANAGED_AGENTS_API_KEY") or os.getenv("SARVAM_API_KEY")
-    if not key:
-        raise HTTPException(503, "Sarvam Managed Agents is not configured on the backend.")
-    return key
+def managed_key(uid=None, key_resolver=None):
+    if uid and uid.startswith("guest_"):
+        key = os.getenv("SARVAM_MANAGED_AGENTS_API_KEY") or os.getenv("SARVAM_API_KEY")
+        if not key:
+            raise HTTPException(503, "Sarvam Managed Agents is not configured on the backend.")
+        return key
+    if uid and key_resolver:
+        key = (key_resolver(uid) or "").strip()
+        if not key:
+            raise HTTPException(403, "Add your personal Sarvam API key in Settings to use AI features.")
+        return key
+    raise HTTPException(403, "Add your personal Sarvam API key in Settings to use AI features.")
 
 
-def managed_request(method, path, body=None, timeout=30):
-    key = managed_key()
+def managed_request(method, path, body=None, timeout=30, uid=None, key_resolver=None):
+    key = managed_key(uid=uid, key_resolver=key_resolver)
     headers = {"Authorization": "Bearer " + key, "X-Panja-Origin": "managed_agents", "Accept": "application/json"}
     payload = None
     if body is not None:
@@ -95,6 +102,8 @@ def managed_request(method, path, body=None, timeout=30):
             return json.loads(raw) if raw else {}
     except HTTPError as error:
         log.warning("Managed Agents returned HTTP %s for %s", error.code, path.split("?", 1)[0])
+        if uid and not uid.startswith("guest_") and error.code in (401, 403):
+            raise HTTPException(error.code, "Your personal Sarvam API key was rejected or does not have Managed Agents access.") from None
         raise HTTPException(502, "Sarvam Managed Agents could not complete the request.") from None
     except (URLError, TimeoutError, json.JSONDecodeError):
         log.exception("Managed Agents request failed for %s", path.split("?", 1)[0])
@@ -167,7 +176,7 @@ def create_work_router(user_dep, user_ref, tasks_ref, agent_handler, agent_input
             "endUserId": uid,
             "title": "TaskPilot execution workspace",
             "metadata": {"product": "TaskPilot AI"},
-        })
+        }, uid=uid, key_resolver=user_sarvam_key)
         conversation_id = created.get("id")
         if not conversation_id:
             raise HTTPException(502, "Sarvam did not create a persistent agent session.")
@@ -191,7 +200,7 @@ def create_work_router(user_dep, user_ref, tasks_ref, agent_handler, agent_input
 
     @router.post("/work/stream")
     def stream_plan(data: WorkPlanInput, uid=Depends(user_dep)):
-        managed_key()
+        active_managed_key = managed_key(uid=uid, key_resolver=user_sarvam_key)
         configured_agent_id()
         goal = data.goal.strip()
         if not goal:
@@ -260,7 +269,7 @@ def create_work_router(user_dep, user_ref, tasks_ref, agent_handler, agent_input
             final_text = []
             delegation_calls = {}
             token_input = token_output = 0
-            header = {"Authorization": "Bearer " + managed_key(), "X-Panja-Origin": "managed_agents",
+            header = {"Authorization": "Bearer " + active_managed_key, "X-Panja-Origin": "managed_agents",
                       "Accept": "text/event-stream", "Content-Type": "application/json", "Idempotency-Key": message_id}
             req = Request(MANAGED_BASE + "/v1/responses", data=json.dumps(request_body, ensure_ascii=False).encode(), headers=header, method="POST")
             try:
@@ -334,10 +343,13 @@ def create_work_router(user_dep, user_ref, tasks_ref, agent_handler, agent_input
                                                "status": "awaiting_approval", "reply": reply}, ensure_ascii=False) + "\n\n"
             except HTTPError as error:
                 log.warning("Managed Agent stream returned HTTP %s", error.code)
-                run_ref.update({"status": "failed", "error": "Sarvam Managed Agents could not complete the plan."})
+                msg = ("Your personal Sarvam API key was rejected or does not have Managed Agents access."
+                       if not uid.startswith("guest_") and error.code in (401, 403)
+                       else "Sarvam Managed Agents could not complete the plan.")
+                run_ref.update({"status": "failed", "error": msg})
                 work_event(run_ref, "run_failed", "The agent could not finish this plan.")
                 yield "data: " + json.dumps({"type": "taskpilot.error", "run_id": run_ref.id,
-                                               "message": "Sarvam Managed Agents could not complete the plan."}) + "\n\n"
+                                               "message": msg}) + "\n\n"
             except (URLError, TimeoutError, ValueError):
                 log.exception("Managed Agent stream failed")
                 run_ref.update({"status": "failed", "error": "Could not connect to Sarvam Managed Agents."})
@@ -428,7 +440,7 @@ def create_work_router(user_dep, user_ref, tasks_ref, agent_handler, agent_input
         work_event(run_ref, "run_" + data.action, f"Execution run {data.action}d by the user.", {"actor": "user"})
         if data.action == "cancel" and current == "planning" and run.get("session_id"):
             try:
-                managed_request("POST", f"/v1/conversations/{run['session_id']}/stop", {})
+                managed_request("POST", f"/v1/conversations/{run['session_id']}/stop", {}, uid=uid, key_resolver=user_sarvam_key)
             except HTTPException:
                 log.warning("Could not stop the upstream planning turn after TaskPilot marked it cancelled.")
         return {"id": run_id, "status": target}

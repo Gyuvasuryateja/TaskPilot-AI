@@ -77,8 +77,8 @@ def _embeddings(texts, key):
         raise HTTPException(502, "Token Factory could not retrieve similar workload history.") from None
 
 
-def _managed_analysis(uid, user_ref, prompt):
-    key = managed_key()
+def _managed_analysis(uid, user_ref, prompt, user_sarvam_key):
+    key = managed_key(uid=uid, key_resolver=user_sarvam_key)
     agent_id = os.getenv("SARVAM_MANAGED_AGENT_ID", "")
     if not re.fullmatch(r"[A-Za-z0-9_-]{8,100}", agent_id):
         raise HTTPException(503, "Set SARVAM_MANAGED_AGENT_ID on the backend to enable Digital Twin specialist analysis.")
@@ -90,7 +90,7 @@ def _managed_analysis(uid, user_ref, prompt):
         created = managed_request("POST", "/v1/conversations", {
             "agentId": agent_id, "endUserId": uid, "title": "TaskPilot Digital Twin",
             "metadata": {"product": "TaskPilot Digital Twin"},
-        })
+        }, uid=uid, key_resolver=user_sarvam_key)
         conversation_id = created.get("id")
         if not conversation_id:
             raise HTTPException(502, "Sarvam Managed Agents did not create a Digital Twin session.")
@@ -289,7 +289,7 @@ def create_digital_twin_router(user_dep, user_ref, tasks_ref, sarvam_client, rec
                 "Return a concise specialist assessment with conflicts, risks, assumptions, and any task IDs that deserve attention.\n\n" +
                 json.dumps(context, ensure_ascii=False)[:32000]
             )
-            managed_text, specialists = _managed_analysis(uid, user_ref, managed_prompt)
+            managed_text, specialists = _managed_analysis(uid, user_ref, managed_prompt, user_sarvam_key)
 
             sarvam_started = time.perf_counter()
             client = sarvam_client(timeout=120, uid=uid)

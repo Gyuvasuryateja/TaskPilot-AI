@@ -209,7 +209,7 @@ def user(
     request.state.is_guest = uid.startswith("guest_")
     _rate_actor(request, uid)
     path = request.url.path
-    ai_paths = ("/agent", "/work/", "/digital-twin/", "/voice-agent/", "/transcribe", "/speak", "/translate", "/dictate", "/document-intake", "/dubbing", "/website", "/books", "/youtube", "/research", "/triage")
+    ai_paths = ("/agent", "/work/", "/digital-twin/", "/voice-agent/", "/transcribe", "/speak", "/translate", "/dictate", "/document-intake", "/dubbing", "/website", "/books", "/youtube", "/research", "/triage", "/automation/plan")
     if not uid.startswith("guest_") and (any(path.startswith(prefix) for prefix in ai_paths) or (path.startswith("/tasks/") and path.endswith("/triage"))):
         if not user_ref(uid).collection("settings").document("sarvam_api_key").get().exists:
             raise HTTPException(403, "Add your personal Sarvam API key in Settings to use AI features.")
@@ -251,6 +251,10 @@ def encryption_box():
 
 
 def user_sarvam_key(uid):
+    if not uid:
+        raise HTTPException(403, "Add your personal Sarvam API key in Settings to use AI features.")
+    if uid.startswith("guest_"):
+        return os.getenv("SARVAM_API_KEY", "").strip()
     stored = user_ref(uid).collection("settings").document("sarvam_api_key").get()
     if stored.exists:
         cipher = (stored.to_dict() or {}).get("ciphertext", "")
@@ -260,7 +264,7 @@ def user_sarvam_key(uid):
             return encryption_box().decrypt(cipher.encode("ascii")).decode("utf-8")
         except (InvalidToken, UnicodeDecodeError, ValueError):
             raise HTTPException(503, "Your saved Sarvam key could not be decrypted. Check backend encryption configuration.") from None
-    return os.getenv("SARVAM_API_KEY", "").strip()
+    raise HTTPException(403, "Add your personal Sarvam API key in Settings to use AI features.")
 
 
 class SarvamKeyInput(BaseModel):
@@ -273,8 +277,7 @@ def sarvam_key_status(uid=Depends(signed_in_user)):
     if stored.exists:
         key = user_sarvam_key(uid)
         return {"configured": True, "source": "personal", "masked": "••••" + key[-4:], "embedding_access": True}
-    return {"configured": bool(os.getenv("SARVAM_API_KEY")), "source": "platform" if os.getenv("SARVAM_API_KEY") else "none",
-            "masked": None, "embedding_access": None}
+    return {"configured": False, "source": "none", "masked": None, "embedding_access": None}
 
 
 @app.put("/settings/sarvam-key")
@@ -310,8 +313,7 @@ def save_sarvam_key(data: SarvamKeyInput, uid=Depends(signed_in_user)):
 @app.delete("/settings/sarvam-key")
 def delete_sarvam_key(uid=Depends(signed_in_user)):
     user_ref(uid).collection("settings").document("sarvam_api_key").delete()
-    return {"configured": bool(os.getenv("SARVAM_API_KEY")), "source": "platform" if os.getenv("SARVAM_API_KEY") else "none",
-            "masked": None, "embedding_access": None}
+    return {"configured": False, "source": "none", "masked": None, "embedding_access": None}
 
 
 def now():
@@ -611,7 +613,7 @@ def schedule_all():
         except Exception:
             log.exception("Automation scheduling failed for a workspace")
         try:
-            research_tick(doc.id, user_ref, LANGUAGE_NAMES)
+            research_tick(doc.id, user_ref, LANGUAGE_NAMES, user_sarvam_key)
         except (ResourceExhausted, RetryError):
             raise
         except Exception:
@@ -805,7 +807,7 @@ def language_instruction(language: str | None) -> str:
 
 
 def sarvam(timeout=None, uid=None):
-    key = user_sarvam_key(uid) if uid else os.getenv("SARVAM_API_KEY", "").strip()
+    key = user_sarvam_key(uid)
     if not key:
         raise HTTPException(503, "Sarvam is not configured")
     return SarvamAI(api_subscription_key=key, **({"timeout": timeout} if timeout else {}))
@@ -873,9 +875,12 @@ def voice_agent_signed_url(
         raise HTTPException(404, "Voice agent not found")
     if interaction_type != "call":
         raise HTTPException(422, "Only voice calls are supported")
-    key = os.getenv("SARVAM_VOICE_AGENT_API_KEY")
-    if not key:
-        raise HTTPException(503, "Sarvam Voice Agents is not configured")
+    if uid.startswith("guest_"):
+        key = os.getenv("SARVAM_VOICE_AGENT_API_KEY")
+        if not key:
+            raise HTTPException(503, "Sarvam Voice Agents is not configured")
+    else:
+        key = user_sarvam_key(uid)
     query = {"interaction_type": interaction_type}
     if version is not None:
         query["version"] = str(version)
@@ -889,6 +894,8 @@ def voice_agent_signed_url(
     except HTTPError as exc:
         detail = exc.read().decode("utf-8", errors="replace")[:500]
         log.warning("Sarvam Voice Agent signed URL request returned %s", exc.code)
+        if not uid.startswith("guest_") and exc.code in (401, 403):
+            raise HTTPException(exc.code, "Your personal Sarvam API key was rejected or does not have Voice Agents access for this app.") from None
         raise HTTPException(exc.code if 400 <= exc.code < 500 else 502,
                             detail or "Sarvam Voice Agent could not start") from None
     except (URLError, TimeoutError, json.JSONDecodeError):
@@ -1426,7 +1433,7 @@ from cowork_mcp import create_cowork_router
 app.include_router(create_cowork_router(user, firebase, user_ref, tasks, TaskInput, TaskPatch, save_task, update_task))
 
 from research_reports import create_research_router, research_tick
-app.include_router(create_research_router(signed_in_user, user_ref, LANGUAGE_NAMES))
+app.include_router(create_research_router(signed_in_user, user_ref, LANGUAGE_NAMES, user_sarvam_key))
 
 from automation import create_automation_router
 automation_router, automation_tick = create_automation_router(signed_in_user, user_ref, firebase, sarvam, encryption_box, record_model_usage)

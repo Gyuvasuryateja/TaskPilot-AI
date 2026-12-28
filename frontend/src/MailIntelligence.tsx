@@ -1,0 +1,499 @@
+import { useCallback, useEffect, useMemo, useState } from 'react'
+import {
+  AlertTriangle,
+  CheckCircle2,
+  Clock3,
+  ExternalLink,
+  Mail,
+  Plus,
+  RefreshCw,
+  Search,
+  ShieldAlert,
+  ShieldCheck,
+  Unplug,
+} from 'lucide-react'
+import { request } from './api'
+import { clearGmailAccessToken, connectGmail, getGmailAccessToken } from './firebase'
+import {
+  GmailAuthError,
+  fetchAndAnalyzeEmails,
+  summarizeEmails,
+  type AnalyzedEmail,
+  type ScanPreset,
+} from './mailAnalysis'
+import './mail-intelligence.css'
+
+type FilterKey = 'all' | 'urgent' | 'risky' | 'deadline' | 'unread'
+
+function GoogleGIcon() {
+  return (
+    <svg width="18" height="18" viewBox="0 0 48 48" aria-hidden="true">
+      <path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z" />
+      <path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z" />
+      <path fill="#FBBC05" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z" />
+      <path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z" />
+    </svg>
+  )
+}
+
+function formatMailDate(iso: string) {
+  const date = new Date(iso)
+  if (Number.isNaN(date.getTime())) return ''
+  const now = new Date()
+  const sameDay = date.toDateString() === now.toDateString()
+  if (sameDay) return date.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
+  return date.toLocaleDateString([], { month: 'short', day: 'numeric' })
+}
+
+export function MailIntelligence({
+  accessMode,
+  userEmail,
+  onOpenAuth,
+  onTaskCreated,
+}: {
+  accessMode: 'guest' | 'user'
+  userEmail: string | null
+  onOpenAuth: () => void
+  onTaskCreated: () => Promise<void>
+}) {
+  const [token, setToken] = useState<string | null>(() => getGmailAccessToken())
+  const [connectedEmail, setConnectedEmail] = useState<string | null>(userEmail)
+  const [connecting, setConnecting] = useState(false)
+  const [loading, setLoading] = useState(false)
+  const [error, setError] = useState('')
+  const [preset, setPreset] = useState<ScanPreset>('inbox')
+  const [emails, setEmails] = useState<AnalyzedEmail[]>([])
+  const [filter, setFilter] = useState<FilterKey>('all')
+  const [search, setSearch] = useState('')
+  const [selectedId, setSelectedId] = useState<string | null>(null)
+  const [savingTaskId, setSavingTaskId] = useState<string | null>(null)
+  const [savedTaskIds, setSavedTaskIds] = useState<Set<string>>(() => new Set())
+  const [taskNotice, setTaskNotice] = useState('')
+
+  const runScan = useCallback(async (activeToken: string, scanPreset: ScanPreset) => {
+    setLoading(true)
+    setError('')
+    try {
+      const analyzed = await fetchAndAnalyzeEmails(activeToken, scanPreset, 25)
+      setEmails(analyzed)
+      setSelectedId(current => (current && analyzed.some(m => m.id === current) ? current : analyzed[0]?.id || null))
+    } catch (err) {
+      if (err instanceof GmailAuthError) {
+        clearGmailAccessToken()
+        setToken(null)
+        setEmails([])
+        setSelectedId(null)
+        setError(err.message)
+      } else {
+        setError(err instanceof Error ? err.message : 'Could not analyze Gmail messages. Please try again.')
+      }
+    } finally {
+      setLoading(false)
+    }
+  }, [])
+
+  useEffect(() => {
+    if (token && accessMode === 'user') {
+      void runScan(token, preset)
+    }
+  }, [token, preset, accessMode, runScan])
+
+  async function handleConnect() {
+    if (accessMode === 'guest') {
+      onOpenAuth()
+      return
+    }
+    setConnecting(true)
+    setError('')
+    try {
+      const result = await connectGmail()
+      setConnectedEmail(result.user.email || userEmail)
+      setToken(result.accessToken)
+    } catch (err) {
+      const code = (err as { code?: string }).code
+      setError(
+        code === 'auth/popup-closed-by-user'
+          ? 'Gmail connection was cancelled.'
+          : code === 'auth/popup-blocked'
+            ? 'Popup was blocked by your browser. Allow popups for this site and try again.'
+            : err instanceof Error
+              ? err.message
+              : 'Could not connect Gmail. Please try again.',
+      )
+    } finally {
+      setConnecting(false)
+    }
+  }
+
+  function handleDisconnect() {
+    clearGmailAccessToken()
+    setToken(null)
+    setEmails([])
+    setSelectedId(null)
+    setError('')
+    setTaskNotice('')
+  }
+
+  async function createTaskFromEmail(mail: AnalyzedEmail) {
+    if (savingTaskId || savedTaskIds.has(mail.id)) return
+    setSavingTaskId(mail.id)
+    setTaskNotice('')
+    try {
+      const priority = mail.urgencyScore >= 42 || mail.riskLevel === 'high' ? 'high' : mail.deadlineHint ? 'medium' : 'low'
+      const steps = [
+        `Review email from ${mail.senderName} (${mail.senderEmail})`,
+        ...(mail.riskLevel === 'high' || mail.riskLevel === 'medium'
+          ? ['Verify sender authenticity before clicking links or sharing info']
+          : ['Reply or complete the requested action']),
+      ]
+      await request('/tasks', {
+        title: mail.suggestedTaskTitle,
+        priority,
+        due: null,
+        scheduled: null,
+        steps,
+      })
+      setSavedTaskIds(prev => new Set(prev).add(mail.id))
+      setTaskNotice(`Added "${mail.suggestedTaskTitle}" to Tasks.`)
+      await onTaskCreated()
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not create task from email.')
+    } finally {
+      setSavingTaskId(null)
+    }
+  }
+
+  const summary = useMemo(() => summarizeEmails(emails), [emails])
+
+  const filtered = useMemo(() => {
+    const q = search.trim().toLowerCase()
+    return emails.filter(mail => {
+      if (filter === 'urgent' && mail.urgencyScore < 42) return false
+      if (filter === 'risky' && mail.riskLevel !== 'high' && mail.riskLevel !== 'medium') return false
+      if (filter === 'deadline' && !mail.deadlineHint) return false
+      if (filter === 'unread' && !mail.isUnread) return false
+      if (!q) return true
+      return (
+        mail.subject.toLowerCase().includes(q) ||
+        mail.senderName.toLowerCase().includes(q) ||
+        mail.senderEmail.toLowerCase().includes(q) ||
+        mail.riskReasons.some(r => r.toLowerCase().includes(q)) ||
+        mail.urgencyReasons.some(r => r.toLowerCase().includes(q))
+      )
+    })
+  }, [emails, filter, search])
+
+  const selected = useMemo(
+    () => filtered.find(m => m.id === selectedId) || filtered[0] || null,
+    [filtered, selectedId],
+  )
+
+  const totalForBar = Math.max(1, summary.total)
+  const riskPct = (summary.riskyCount / totalForBar) * 100
+  const urgentOnlyCount = emails.filter(m => m.urgencyScore >= 42 && m.riskLevel !== 'high' && m.riskLevel !== 'medium').length
+  const urgentPct = (urgentOnlyCount / totalForBar) * 100
+  const actionPct = (summary.actionCount / totalForBar) * 100
+  const safePct = Math.max(0, 100 - riskPct - urgentPct - actionPct)
+
+  if (accessMode === 'guest' || !token) {
+    return (
+      <section className="mail-intel">
+        <div className="heading">
+          <div>
+            <div className="eyebrow">EMAIL SECURITY &amp; PRIORITY</div>
+            <h1>Mail Intelligence</h1>
+            <p>Scan your Gmail inbox for urgent messages, deadlines, and potential risk or phishing emails.</p>
+          </div>
+        </div>
+
+        <div className="panel mail-connect-card">
+          <div className="mail-connect-icon"><Mail size={24} /></div>
+          <div>
+            <h2>Connect Gmail to analyze your inbox</h2>
+            <p className="muted">
+              {accessMode === 'guest'
+                ? 'Sign in with Google to connect your Gmail inbox privately. Your emails are never mocked or stored in guest mode.'
+                : 'Grant read-only Gmail access to generate your live urgent & risky mail dashboard.'}
+            </p>
+          </div>
+
+          <ul className="mail-connect-features">
+            <li><ShieldAlert size={16} /><span>Flags phishing cues, spoofed senders, failed SPF/DKIM/DMARC, and risky links or attachments.</span></li>
+            <li><AlertTriangle size={16} /><span>Prioritizes urgent messages, approvals, operational alerts, and time-sensitive replies.</span></li>
+            <li><Clock3 size={16} /><span>Detects deadline hints and turns any important email into a TaskPilot task in one click.</span></li>
+            <li><ShieldCheck size={16} /><span>Strictly read-only — never sends, edits, or deletes emails, and keeps access only in memory for this tab.</span></li>
+          </ul>
+
+          {error && <div className="error" role="alert">{error}</div>}
+
+          <button type="button" className="gsi-material-button" disabled={connecting} onClick={() => void handleConnect()}>
+            <GoogleGIcon />
+            <span>{connecting ? 'Connecting Gmail…' : accessMode === 'guest' ? 'Sign in with Google' : 'Connect Gmail'}</span>
+          </button>
+
+          <p className="mail-privacy-note">
+            Your Gmail access token stays in memory for this session and clears immediately when you disconnect or sign out.
+          </p>
+        </div>
+      </section>
+    )
+  }
+
+  return (
+    <section className="mail-intel">
+      <div className="heading">
+        <div>
+          <div className="eyebrow">LIVE GMAIL ANALYSIS</div>
+          <h1>Mail Intelligence</h1>
+          <p>Review urgent messages, deadlines, and flagged risk emails from your inbox.</p>
+        </div>
+      </div>
+
+      <div className="mail-toolbar">
+        <div className="mail-toolbar-meta">
+          <span className="mail-account-badge"><Mail size={14} /> {connectedEmail || 'Connected Gmail'}</span>
+          <span>Read-only · in-memory session</span>
+        </div>
+        <div className="mail-toolbar-actions">
+          <select aria-label="Mailbox scan scope" value={preset} onChange={e => setPreset(e.target.value as ScanPreset)}>
+            <option value="inbox">Inbox (latest 25)</option>
+            <option value="unread">Unread in inbox</option>
+            <option value="week">Last 7 days</option>
+            <option value="all_with_spam">Include Spam (14 days)</option>
+          </select>
+          <button type="button" className="secondary" disabled={loading} onClick={() => token && void runScan(token, preset)}>
+            <RefreshCw size={15} /> {loading ? 'Scanning…' : 'Refresh'}
+          </button>
+          <button type="button" className="text-btn" onClick={handleDisconnect}>
+            <Unplug size={15} /> Disconnect
+          </button>
+        </div>
+      </div>
+
+      {error && (
+        <div className="error banner" role="alert">
+          <span>{error}</span>
+          <button type="button" className="text-btn" onClick={() => token && void runScan(token, preset)}>Retry</button>
+        </div>
+      )}
+      {taskNotice && <div className="toast" role="status"><CheckCircle2 size={16} /> {taskNotice}</div>}
+
+      <div className="stats">
+        <div className="stat">
+          <div className="stat-icon blue"><Mail size={20} /></div>
+          <span>Analyzed</span>
+          <strong>{loading && !emails.length ? '—' : summary.total}</strong>
+        </div>
+        <div className="stat">
+          <div className="stat-icon amber"><AlertTriangle size={20} /></div>
+          <span>Urgent emails</span>
+          <strong>{loading && !emails.length ? '—' : summary.urgentCount}</strong>
+        </div>
+        <div className="stat">
+          <div className="stat-icon violet"><ShieldAlert size={20} /></div>
+          <span>Risky / suspicious</span>
+          <strong>{loading && !emails.length ? '—' : summary.riskyCount}</strong>
+        </div>
+        <div className="stat">
+          <div className="stat-icon mint"><Clock3 size={20} /></div>
+          <span>Deadlines detected</span>
+          <strong>{loading && !emails.length ? '—' : summary.deadlineCount}</strong>
+        </div>
+      </div>
+
+      {summary.total > 0 && (
+        <div className="panel mail-breakdown-bar">
+          <div className="mail-breakdown-head">
+            <strong>Inbox Risk &amp; Urgency Breakdown</strong>
+            <span className="muted">{summary.highRiskCount} high risk · {summary.mediumRiskCount} medium risk · {summary.unreadCount} unread</span>
+          </div>
+          <div className="mail-bar-track" aria-label="Email breakdown distribution">
+            {riskPct > 0 && <div className="mail-seg-risk" style={{ width: `${riskPct}%` }} />}
+            {urgentPct > 0 && <div className="mail-seg-urgent" style={{ width: `${urgentPct}%` }} />}
+            {actionPct > 0 && <div className="mail-seg-action" style={{ width: `${actionPct}%` }} />}
+            {safePct > 0 && <div className="mail-seg-safe" style={{ width: `${safePct}%` }} />}
+          </div>
+          <div className="mail-legend">
+            <span><i className="mail-seg-risk" /> Risky ({summary.riskyCount})</span>
+            <span><i className="mail-seg-urgent" /> Urgent ({urgentOnlyCount})</span>
+            <span><i className="mail-seg-action" /> Action ({summary.actionCount})</span>
+            <span><i className="mail-seg-safe" /> Low-risk / Info ({summary.safeCount})</span>
+          </div>
+        </div>
+      )}
+
+      <div className="mail-controls">
+        <div className="segmented" role="group" aria-label="Filter analyzed emails">
+          {([
+            ['all', `All (${emails.length})`],
+            ['risky', `Risky (${summary.riskyCount})`],
+            ['urgent', `Urgent (${summary.urgentCount})`],
+            ['deadline', `Deadlines (${summary.deadlineCount})`],
+            ['unread', `Unread (${summary.unreadCount})`],
+          ] as Array<[FilterKey, string]>).map(([key, label]) => (
+            <button key={key} type="button" className={filter === key ? 'active' : ''} aria-pressed={filter === key} onClick={() => setFilter(key)}>
+              {label}
+            </button>
+          ))}
+        </div>
+        <div className="mail-search">
+          <Search size={15} />
+          <input
+            aria-label="Search analyzed emails"
+            placeholder="Search sender, subject, or risk reason…"
+            value={search}
+            onChange={e => setSearch(e.target.value)}
+          />
+        </div>
+      </div>
+
+      {loading && emails.length === 0 ? (
+        <div className="mail-list" aria-busy="true" aria-label="Analyzing Gmail messages">
+          <div className="mail-skeleton" />
+          <div className="mail-skeleton" />
+          <div className="mail-skeleton" />
+          <div className="mail-skeleton" />
+        </div>
+      ) : filtered.length === 0 ? (
+        <div className="panel empty">
+          <ShieldCheck size={28} />
+          <strong>{emails.length === 0 ? 'No emails found in this view' : 'No emails match your current filter'}</strong>
+          <span>
+            {emails.length === 0
+              ? 'Try changing the scan scope above or refresh to check again.'
+              : 'Clear your search or switch to All to inspect every scanned email.'}
+          </span>
+        </div>
+      ) : (
+        <div className="mail-workspace">
+          <div className="mail-list" role="list">
+            {filtered.map(mail => {
+              const isSelected = selected?.id === mail.id
+              const rowClass = [
+                'mail-row',
+                isSelected ? 'is-selected' : '',
+                mail.riskLevel === 'high' ? 'is-risk-high' : mail.urgencyScore >= 42 ? 'is-urgent' : '',
+              ].filter(Boolean).join(' ')
+              return (
+                <button
+                  key={mail.id}
+                  type="button"
+                  role="listitem"
+                  className={rowClass}
+                  onClick={() => setSelectedId(mail.id)}
+                >
+                  <div className="mail-row-top">
+                    <span className="mail-sender">
+                      {mail.isUnread && <i className="mail-unread-dot" aria-label="Unread" />}
+                      {mail.senderName}
+                    </span>
+                    <span className="mail-date">{formatMailDate(mail.dateIso)}</span>
+                  </div>
+                  <div className="mail-subject">{mail.subject}</div>
+                  <div className="mail-snippet">{mail.snippet || mail.bodyText}</div>
+                  <div className="mail-tags">
+                    {mail.riskLevel === 'high' && <span className="mail-tag risk-high"><ShieldAlert size={12} /> High risk · {mail.riskScore}</span>}
+                    {mail.riskLevel === 'medium' && <span className="mail-tag risk-medium"><ShieldAlert size={12} /> Medium risk · {mail.riskScore}</span>}
+                    {mail.urgencyScore >= 42 && <span className="mail-tag urgent"><AlertTriangle size={12} /> Urgent · {mail.urgencyScore}</span>}
+                    {mail.deadlineHint && <span className="mail-tag deadline"><Clock3 size={12} /> {mail.deadlineHint}</span>}
+                    {mail.isSpam && <span className="mail-tag risk-high">Spam</span>}
+                    {mail.riskLevel === 'safe' && mail.urgencyScore < 42 && !mail.deadlineHint && (
+                      <span className="mail-tag safe"><ShieldCheck size={12} /> Looks safe</span>
+                    )}
+                  </div>
+                </button>
+              )
+            })}
+          </div>
+
+          {selected && (
+            <aside className="panel mail-detail" aria-label="Email analysis details">
+              <div className="mail-detail-head">
+                <h2>{selected.subject}</h2>
+                <div className="mail-detail-meta">
+                  <span><strong>From:</strong> {selected.senderName} &lt;{selected.senderEmail}&gt;</span>
+                  {selected.replyToEmail && selected.replyToEmail !== selected.senderEmail && (
+                    <span><strong>Reply-To:</strong> {selected.replyToEmail}</span>
+                  )}
+                  <span>{new Date(selected.dateIso).toLocaleString()}</span>
+                </div>
+              </div>
+
+              <div className="mail-score-grid">
+                <div className={`mail-score-box ${selected.riskLevel === 'high' ? 'is-high' : selected.riskLevel === 'medium' ? 'is-medium' : 'is-safe'}`}>
+                  <span>Risk score</span>
+                  <strong>{selected.riskScore}/100 ({selected.riskLevel})</strong>
+                </div>
+                <div className={`mail-score-box ${selected.urgencyScore >= 42 ? 'is-medium' : ''}`}>
+                  <span>Urgency score</span>
+                  <strong>{selected.urgencyScore}/100</strong>
+                </div>
+              </div>
+
+              <div className="mail-auth-row">
+                <span className={`mail-tag ${selected.auth.spf === 'pass' ? 'safe' : selected.auth.spf === 'none' ? 'neutral' : 'risk-high'}`}>
+                  SPF: {selected.auth.spf}
+                </span>
+                <span className={`mail-tag ${selected.auth.dkim === 'pass' ? 'safe' : selected.auth.dkim === 'none' ? 'neutral' : 'risk-high'}`}>
+                  DKIM: {selected.auth.dkim}
+                </span>
+                <span className={`mail-tag ${selected.auth.dmarc === 'pass' ? 'safe' : selected.auth.dmarc === 'none' ? 'neutral' : 'risk-high'}`}>
+                  DMARC: {selected.auth.dmarc}
+                </span>
+                {selected.hasAttachments && (
+                  <span className={`mail-tag ${selected.riskyAttachments.length ? 'risk-high' : 'neutral'}`}>
+                    {selected.attachmentNames.length} attachment{selected.attachmentNames.length === 1 ? '' : 's'}
+                  </span>
+                )}
+              </div>
+
+              {selected.riskReasons.length > 0 && (
+                <div className="mail-findings">
+                  <h3><ShieldAlert size={15} /> Risk findings</h3>
+                  <ul>{selected.riskReasons.map((reason, i) => <li key={i}>{reason}</li>)}</ul>
+                </div>
+              )}
+
+              {selected.urgencyReasons.length > 0 && (
+                <div className="mail-findings">
+                  <h3><AlertTriangle size={15} /> Urgency signals</h3>
+                  <ul>
+                    {selected.urgencyReasons.map((reason, i) => <li key={i}>{reason}</li>)}
+                    {selected.deadlineHint && <li>Detected deadline cue: {selected.deadlineHint}</li>}
+                  </ul>
+                </div>
+              )}
+
+              {selected.riskReasons.length === 0 && selected.urgencyReasons.length === 0 && (
+                <div className="mail-findings">
+                  <h3><ShieldCheck size={15} /> No suspicious or urgent flags detected</h3>
+                  <p className="muted">This message passed our standard content, sender, link, and attachment checks.</p>
+                </div>
+              )}
+
+              <div className="mail-findings">
+                <h3>Message preview (plain text)</h3>
+                <div className="mail-body-preview">{selected.bodyText || selected.snippet || 'No readable text preview available.'}</div>
+              </div>
+
+              <div className="mail-detail-actions">
+                <button
+                  type="button"
+                  className="primary"
+                  disabled={savingTaskId === selected.id || savedTaskIds.has(selected.id)}
+                  onClick={() => void createTaskFromEmail(selected)}
+                >
+                  {savedTaskIds.has(selected.id) ? <CheckCircle2 size={16} /> : <Plus size={16} />}
+                  {savedTaskIds.has(selected.id) ? 'Saved to Tasks' : savingTaskId === selected.id ? 'Saving…' : 'Create task from email'}
+                </button>
+                <a className="secondary" href={selected.gmailUrl} target="_blank" rel="noopener noreferrer">
+                  Open in Gmail <ExternalLink size={15} />
+                </a>
+              </div>
+            </aside>
+          )}
+        </div>
+      )}
+    </section>
+  )
+}

@@ -225,10 +225,6 @@ function keyStatus(ws) {
   if (ws.sarvamKey?.configured) {
     return { configured: true, source: 'personal', masked: ws.sarvamKey.masked, embedding_access: null }
   }
-  const envKey = String(process.env.SARVAM_API_KEY || '').trim()
-  if (envKey) {
-    return { configured: true, source: 'platform', masked: `${envKey.slice(0, 4)}…${envKey.slice(-4)}`, embedding_access: null }
-  }
   return { configured: false, source: 'none', masked: null, embedding_access: null }
 }
 
@@ -958,6 +954,11 @@ app.get('/voice-agent/orgs/:orgId/workspaces/:workspaceId/apps/:appId/url', asyn
   const interactionType = String(req.query.interaction_type || 'call')
   if (interactionType !== 'call') {
     return res.status(422).json({ detail: 'Only voice calls are supported.' })
+  }
+  if (actor?.kind !== 'guest') {
+    return res.status(403).json({
+      detail: 'Signed-in accounts must use their own personal Sarvam API key saved in Settings via the live backend.',
+    })
   }
   const key = String(process.env.SARVAM_VOICE_AGENT_API_KEY || '').trim()
   if (!key) {

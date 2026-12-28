@@ -1,5 +1,5 @@
 import { initializeApp } from 'firebase/app'
-import { GoogleAuthProvider, getAuth, signInWithPopup, type User } from 'firebase/auth'
+import { GoogleAuthProvider, getAuth, reauthenticateWithPopup, signInWithPopup, type User } from 'firebase/auth'
 import {
   collection,
   deleteDoc,
@@ -58,8 +58,49 @@ const requireDb = () => {
   if (!db) throw new Error('Firebase Firestore is not configured.')
   return db
 }
+export const SCOPES = ['https://www.googleapis.com/auth/gmail.readonly'] as const
 export const googleProvider = new GoogleAuthProvider()
 googleProvider.setCustomParameters({ prompt: 'select_account' })
+
+export const gmailProvider = new GoogleAuthProvider()
+for (const scope of SCOPES) {
+  gmailProvider.addScope(scope)
+}
+gmailProvider.setCustomParameters({ prompt: 'consent select_account' })
+
+// Keep Gmail OAuth access tokens strictly in memory (never localStorage/sessionStorage).
+let cachedGmailAccessToken: string | null = null
+
+export function getGmailAccessToken(): string | null {
+  return cachedGmailAccessToken
+}
+
+export function clearGmailAccessToken(): void {
+  cachedGmailAccessToken = null
+}
+
+export async function connectGmail(): Promise<{ user: User; accessToken: string }> {
+  if (!auth) throw new Error('Firebase Authentication is not configured.')
+  const current = auth.currentUser
+  if (current?.email) {
+    gmailProvider.setCustomParameters({ prompt: 'consent', login_hint: current.email })
+  } else {
+    gmailProvider.setCustomParameters({ prompt: 'consent select_account' })
+  }
+  const result = current && current.providerData.some(p => p.providerId === 'google.com')
+    ? await reauthenticateWithPopup(current, gmailProvider)
+    : await signInWithPopup(auth, gmailProvider)
+  const credential = GoogleAuthProvider.credentialFromResult(result)
+  const token = credential?.accessToken
+  if (!token) {
+    throw new Error('Could not obtain Gmail access permission. Please try again.')
+  }
+  cachedGmailAccessToken = token
+  if (useClientFirestore) {
+    await ensureUserProfile(result.user, Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC')
+  }
+  return { user: result.user, accessToken: token }
+}
 
 export const firebaseProjectId = activeConfig?.projectId || ''
 export const firebaseDatabaseId = activeConfig?.firestoreDatabaseId || '(default)'
