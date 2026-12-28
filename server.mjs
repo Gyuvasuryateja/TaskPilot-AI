@@ -17,7 +17,7 @@ const SARVAM_VOICE_APP = {
 }
 const SARVAM_MANAGED_AGENT_ID = process.env.SARVAM_MANAGED_AGENT_ID || '01MAS94PTKQYX460ASQ9VFKM4N'
 
-const GUEST_TRIAL_SECONDS = 30 * 60
+const GUEST_TRIAL_SECONDS = 2 * 60
 const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000
 
 // In-memory store (ephemeral runtime migration from FastAPI + Firestore/SQLite)
@@ -84,10 +84,17 @@ function resolveActor(req) {
   return null
 }
 
+function isGuestExpired(actor) {
+  return actor?.kind === 'guest' && (guestUsage.get(actor.guestId) || 0) >= GUEST_TRIAL_SECONDS
+}
+
 function requireActor(req, res, next) {
   const actor = resolveActor(req)
   if (!actor) {
     return res.status(401).json({ detail: 'Open a guest workspace or sign in first.' })
+  }
+  if (isGuestExpired(actor)) {
+    return res.status(403).json({ detail: 'Guest trial has ended. Sign in with Google to continue.' })
   }
   req.actor = actor
   next()
@@ -106,6 +113,9 @@ function requireGuest(req, res, next) {
   const actor = resolveActor(req)
   if (!actor || actor.kind !== 'guest') {
     return res.status(401).json({ detail: 'Guest workspace header is required.' })
+  }
+  if (isGuestExpired(actor) && req.path !== '/api/guest-usage' && req.path !== '/api/guest-data') {
+    return res.status(403).json({ detail: 'Guest trial has ended. Sign in with Google to continue.' })
   }
   req.actor = actor
   next()
@@ -382,9 +392,14 @@ app.post('/api/local-logout', (req, res) => {
 
 app.post('/api/guest-usage', requireGuest, (req, res) => {
   const seconds = Math.min(5, Math.max(0, Number(req.body?.seconds) || 0))
-  const used = (guestUsage.get(req.actor.guestId) || 0) + seconds
+  const used = Math.min(GUEST_TRIAL_SECONDS, (guestUsage.get(req.actor.guestId) || 0) + seconds)
   guestUsage.set(req.actor.guestId, used)
-  res.json({ paused: used >= GUEST_TRIAL_SECONDS })
+  res.json({
+    paused: used >= GUEST_TRIAL_SECONDS,
+    used: Number(used.toFixed(2)),
+    remaining: Number(Math.max(0, GUEST_TRIAL_SECONDS - used).toFixed(2)),
+    limit: GUEST_TRIAL_SECONDS,
+  })
 })
 
 app.post('/api/hydrate', requireGuest, (req, res) => {
@@ -928,6 +943,9 @@ app.get('/voice-agent/orgs/:orgId/workspaces/:workspaceId/apps/:appId/url', asyn
   const hasBearer = String(req.headers.authorization || '').startsWith('Bearer ') && String(req.headers.authorization).length > 20
   if (!actor && !hasBearer) {
     return res.status(401).json({ detail: 'Open a guest workspace or sign in first.' })
+  }
+  if (isGuestExpired(actor)) {
+    return res.status(403).json({ detail: 'Guest trial has ended. Sign in with Google to continue.' })
   }
   const { orgId, workspaceId, appId } = req.params
   if (

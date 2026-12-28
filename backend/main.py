@@ -169,7 +169,7 @@ def _rate_actor(request: Request, uid: str):
     _rate_hit(f"ip:{client_ip(request)}:{category}", ip_limit)
 
 
-GUEST_TRIAL_SECONDS = 5 * 60
+GUEST_TRIAL_SECONDS = 2 * 60
 
 
 def user(
@@ -198,7 +198,7 @@ def user(
             raise HTTPException(401, "Invalid guest workspace ID")
         uid = "guest_" + guest_id.lower()
         if actor_store.guest_usage_seconds(uid) >= GUEST_TRIAL_SECONDS:
-            raise HTTPException(403, "Guest trial has ended. Create an account to continue.")
+            raise HTTPException(403, "Guest trial has ended. Sign in with Google to continue.")
         actor_store.guest_seen[uid] = time.time()
     else:
         raise HTTPException(401, 'Sign in or use a guest workspace ID.')
@@ -378,7 +378,12 @@ class GuestUsageInput(BaseModel):
 @app.post("/api/guest-usage")
 def record_guest_usage(data: GuestUsageInput, uid=Depends(guest_user)):
     used = actor_store.add_guest_usage(uid, data.seconds, GUEST_TRIAL_SECONDS)
-    return {"paused": used >= GUEST_TRIAL_SECONDS}
+    return {
+        "paused": used >= GUEST_TRIAL_SECONDS,
+        "used": round(used, 2),
+        "remaining": round(max(0.0, GUEST_TRIAL_SECONDS - used), 2),
+        "limit": GUEST_TRIAL_SECONDS,
+    }
 
 
 @app.get("/api/config")
@@ -927,13 +932,13 @@ def agent(data: AgentInput, uid=Depends(user)):
     messages[0]["content"] += language_instruction(target_language)
     actions = []
     input_tokens = output_tokens = latency_ms = 0
-    wants_action = bool(re.match(r"\s*(please\s+)?(plan|create|add|schedule|reschedule|complete|finish|break down)\b", data.message, re.I))
+    wants_action = bool(re.match(r"\s*(?:hey\s+(?:taskpilot|bot)[, ]+|can\s+you\s+|could\s+you\s+|please\s+)?(plan|create|add|make|set|remind|schedule|reschedule|complete|finish|break down)\b", data.message, re.I))
     try:
         for turn in range(5):
             started = time.perf_counter()
             result = client.chat.completions_v2(
                 model=selected_model, messages=messages, tools=TOOLS, max_tokens=4096,
-                reasoning_effort="low", **({"tool_choice": "required"} if wants_action and turn == 0 and not re.match(r"\s*(please\s+)?(?:re)?schedule\b", data.message, re.I) else {}))
+                reasoning_effort="low", **({"tool_choice": "required"} if wants_action and turn == 0 and not re.match(r"\s*(?:hey\s+(?:taskpilot|bot)[, ]+|can\s+you\s+|could\s+you\s+|please\s+)?(?:(?:re)?schedule|remind)\b", data.message, re.I) else {}))
             latency_ms += int((time.perf_counter() - started) * 1000)
             usage = getattr(result, "usage", None)
             input_tokens += usage_tokens(usage, "prompt_tokens", "input_tokens")
@@ -1019,7 +1024,7 @@ def agent_stream(data: AgentInput, uid=Depends(user)):
         {"role": "user", "content": "Current pending tasks (data): " + json.dumps(existing[:100], ensure_ascii=False) + "\nRequest: " + data.message},
     ]
     messages[0]["content"] += language_instruction(target_language)
-    wants_action = bool(re.match(r"\s*(please\s+)?(plan|create|add|schedule|reschedule|complete|finish|break down)\b", data.message, re.I))
+    wants_action = bool(re.match(r"\s*(?:hey\s+(?:taskpilot|bot)[, ]+|can\s+you\s+|could\s+you\s+|please\s+)?(plan|create|add|make|set|remind|schedule|reschedule|complete|finish|break down)\b", data.message, re.I))
 
     def stream_events():
         actions = []
@@ -1031,7 +1036,7 @@ def agent_stream(data: AgentInput, uid=Depends(user)):
                 completion_stream = client.chat.completions_v2(
                     model=selected_model, messages=messages, tools=TOOLS, max_tokens=4096,
                     reasoning_effort="low", stream=True, stream_options={"include_usage": True},
-                    **({"tool_choice": "required"} if wants_action and turn == 0 and not re.match(r"\s*(please\s+)?(?:re)?schedule\b", data.message, re.I) else {}))
+                    **({"tool_choice": "required"} if wants_action and turn == 0 and not re.match(r"\s*(?:hey\s+(?:taskpilot|bot)[, ]+|can\s+you\s+|could\s+you\s+|please\s+)?(?:(?:re)?schedule|remind)\b", data.message, re.I) else {}))
                 text_parts = []
                 calls = {}
                 assistant_text = ""

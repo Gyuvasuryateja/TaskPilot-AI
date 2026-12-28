@@ -1,4 +1,4 @@
-import { auth, createTaskInFirestore, firebaseConfigured, firebaseUsageUrl, firestoreRequest, saveWorkRunInFirestore, useClientFirestore } from './firebase'
+import { auth, firebaseConfigured, firebaseUsageUrl, firestoreRequest, runClientAgentCommand, saveWorkRunInFirestore, useClientFirestore } from './firebase'
 export { auth, firebaseUsageUrl }
 
 const env = import.meta.env
@@ -182,46 +182,11 @@ async function streamRequestImpl(
   }
   if (useClientFirestore && !guestModeEnabled && auth?.currentUser && path === '/agent/stream') {
     const payload = (body && typeof body === 'object') ? (body as Record<string, unknown>) : {}
-    const message = String(payload.message || '').trim()
-    const wantsCreate = /\b(plan|create|add|schedule|prepare|build|write|study|submit|finish|review|organize)\b/i.test(message)
-    if (wantsCreate && message.length >= 4) {
-      const priority = /\b(urgent|asap|high|critical|important|exam|deadline)\b/i.test(message)
-        ? 'high'
-        : /\b(low|later|optional|someday)\b/i.test(message) ? 'low' : 'medium'
-      const cleanTitle = message
-        .replace(/^(please\s+)?(plan|create|add|schedule)\s+(a\s+task\s+(to|for)\s+|my\s+)?/i, '')
-        .replace(/[.!?]+$/, '')
-        .trim()
-        .slice(0, 120) || message.slice(0, 120)
-      const steps = [
-        'Clarify the goal and acceptance criteria',
-        'Work through the core deliverable in a focused block',
-        'Review progress and wrap up remaining details',
-      ]
-      let scheduled: string | null = null
-      let due: string | null = null
-      if (/\btomorrow\b/i.test(message)) {
-        const slot = new Date(Date.now() + 86400000); slot.setHours(10, 0, 0, 0); scheduled = slot.toISOString()
-        const d = new Date(Date.now() + 86400000); d.setHours(23, 59, 0, 0); due = d.toISOString()
-      } else if (/\bfriday\b/i.test(message)) {
-        const d = new Date(); const delta = (5 - d.getDay() + 7) % 7 || 7; d.setDate(d.getDate() + delta); d.setHours(23, 59, 0, 0); due = d.toISOString()
-      }
-      const created = await createTaskInFirestore(auth.currentUser.uid, { title: cleanTitle, priority, due, scheduled, steps })
-      const reply = [
-        `Created **${cleanTitle}** (${priority} priority) and saved it to Firebase.`,
-        scheduled ? `Scheduled a focus slot for **${new Date(scheduled).toLocaleString()}**.` : '',
-        due ? `Due **${new Date(due).toLocaleDateString()}**.` : '',
-        '',
-        'Added steps:',
-        ...steps.map(s => `- ${s}`),
-      ].filter(Boolean).join('\n')
-      onEvent({ type: 'token', delta: reply })
-      onEvent({ type: 'done', reply, language: 'en-IN', actions: [{ tool: 'create_task', id: created.id }] })
-      return
-    }
-    const reply = 'Your Firebase workspace is connected. Ask me to plan or create a task (for example: "Plan my hackathon submission for Friday") and I will save it directly to Firestore.'
-    onEvent({ type: 'token', delta: reply })
-    onEvent({ type: 'done', reply, language: 'en-IN', actions: [] })
+    const result = await runClientAgentCommand(auth.currentUser.uid, String(payload.message || ''), {
+      requireScheduled: Boolean(payload.require_scheduled),
+    })
+    onEvent({ type: 'token', delta: result.reply })
+    onEvent({ type: 'done', reply: result.reply, language: result.language, actions: result.actions })
     return
   }
   const actor = await getActorHeaders()

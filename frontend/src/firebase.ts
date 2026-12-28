@@ -342,6 +342,169 @@ export async function computeAndListTwinState(uid: string) {
   return { tasks, facts, weekly_focus_hours: settings.weeklyFocusHours, history: sortedRuns }
 }
 
+const WEEKDAYS = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday']
+
+function parseNaturalSchedule(text: string): { scheduled: string | null; due: string | null } {
+  const now = new Date()
+  const timeMatch = text.match(/\b(?:at\s+)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)\b|\b(?:at\s+)([01]?\d|2[0-3]):([0-5]\d)\b/i)
+  let hours: number | null = null
+  let minutes = 0
+  if (timeMatch) {
+    if (timeMatch[1]) {
+      let h = Number(timeMatch[1])
+      minutes = Number(timeMatch[2] || 0)
+      const meridiem = timeMatch[3].toLowerCase()
+      if (meridiem === 'pm' && h < 12) h += 12
+      if (meridiem === 'am' && h === 12) h = 0
+      hours = h
+    } else if (timeMatch[4]) {
+      hours = Number(timeMatch[4])
+      minutes = Number(timeMatch[5])
+    }
+  }
+
+  let dayOffset: number | null = null
+  let isDateOnly = false
+  if (/\btomorrow\b/i.test(text)) {
+    dayOffset = 1
+  } else if (/\btoday\b|\btonight\b/i.test(text)) {
+    dayOffset = 0
+  } else {
+    const weekdayMatch = text.match(/\b(sunday|monday|tuesday|wednesday|thursday|friday|saturday)\b/i)
+    if (weekdayMatch) {
+      const target = WEEKDAYS.indexOf(weekdayMatch[1].toLowerCase())
+      dayOffset = (target - now.getDay() + 7) % 7 || 7
+      isDateOnly = hours === null
+    }
+  }
+
+  let scheduled: string | null = null
+  let due: string | null = null
+  if (hours !== null) {
+    const slot = new Date(now)
+    if (dayOffset !== null) {
+      slot.setDate(slot.getDate() + dayOffset)
+    }
+    slot.setHours(hours, minutes, 0, 0)
+    if (dayOffset === null && slot.getTime() <= now.getTime()) {
+      slot.setDate(slot.getDate() + 1)
+    }
+    scheduled = slot.toISOString()
+    const endOfDay = new Date(slot)
+    endOfDay.setHours(23, 59, 0, 0)
+    due = endOfDay.toISOString()
+  } else if (dayOffset !== null) {
+    const targetDay = new Date(now)
+    targetDay.setDate(targetDay.getDate() + dayOffset)
+    if (!isDateOnly) {
+      const slot = new Date(targetDay)
+      slot.setHours(/\btonight\b/i.test(text) ? 20 : 10, 0, 0, 0)
+      if (dayOffset === 0 && slot.getTime() <= now.getTime()) {
+        slot.setTime(now.getTime() + 60 * 60 * 1000)
+      }
+      scheduled = slot.toISOString()
+    }
+    targetDay.setHours(23, 59, 0, 0)
+    due = targetDay.toISOString()
+  }
+
+  return { scheduled, due }
+}
+
+export async function runClientAgentCommand(
+  uid: string,
+  rawMessage: string,
+  options?: { requireScheduled?: boolean },
+): Promise<{ reply: string; language: string; actions: { tool: string; id: string }[] }> {
+  const message = String(rawMessage || '').trim()
+  const lower = message.toLowerCase()
+  const requireScheduled = Boolean(options?.requireScheduled)
+
+  const completeMatch = lower.match(/\b(?:complete|finish|done with|mark\s+(?:the\s+task\s+)?(.+?)\s+(?:as\s+)?(?:done|complete|completed))\b/i)
+  if (completeMatch || /\b(?:complete|finish)\s+(?:the\s+)?task\b/i.test(lower)) {
+    const queryText = (completeMatch?.[1] || message.replace(/^(?:please\s+)?(?:complete|finish|done with|mark done)\s+(?:the\s+task\s+)?/i, ''))
+      .replace(/[.!?]+$/, '')
+      .trim()
+      .toLowerCase()
+    const items = await listOwnerDocs(uid, 'tasks', 200)
+    const found = items.find(t => t.status === 'pending' && queryText && String(t.title || '').toLowerCase().includes(queryText))
+    if (found) {
+      await updateDoc(doc(requireDb(), 'users', uid, 'tasks', found.id), {
+        status: 'completed',
+        completed: new Date().toISOString(),
+        updatedAt: serverTimestamp(),
+      })
+      return {
+        reply: `Marked **${String(found.title)}** as completed.`,
+        language: 'en-IN',
+        actions: [{ tool: 'complete_task', id: found.id }],
+      }
+    }
+  }
+
+  const wantsAction = /\b(plan|create|add|make|new\s+task|schedule|reschedule|remind|set\s+(?:a\s+|an\s+)?(?:task|reminder)|prepare|build|write|study|submit|finish|review|organize)\b/i.test(message)
+  if (wantsAction && message.length >= 4) {
+    const { scheduled, due } = parseNaturalSchedule(message)
+    if (requireScheduled && !scheduled) {
+      return {
+        reply: 'What date and time would you like me to schedule it for?',
+        language: 'en-IN',
+        actions: [],
+      }
+    }
+    const cleanForTitle = message
+      .replace(/Original request:\s*/i, '')
+      .replace(/\nClarification:\s*.+$/i, '')
+      .replace(/^(?:hey\s+(?:taskpilot|bot)[, ]+|can\s+you\s+|could\s+you\s+|please\s+)?(?:plan|create|add|make|schedule|reschedule|remind\s+me\s+to|set\s+(?:a\s+|an\s+|new\s+)?(?:task|reminder)(?:\s+to|\s+for)?|new\s+task(?:\s+to|\s+for|:)?)\s+(?:a\s+task\s+(?:to|for)\s+|a\s+reminder\s+(?:to|for)\s+|my\s+)?/i, '')
+      .replace(/\s*\b(?:for\s+|on\s+|at\s+)?(?:today|tonight|tomorrow|sunday|monday|tuesday|wednesday|thursday|friday|saturday)(?:\s+at\s+\d{1,2}(?::\d{2})?\s*(?:am|pm)?)?\b/ig, '')
+      .replace(/\s*\bat\s+\d{1,2}(?::\d{2})?\s*(?:am|pm)?\b/ig, '')
+      .replace(/[.!?]+$/, '')
+      .trim()
+      .slice(0, 120) || message.slice(0, 120)
+
+    if (/^reschedule\b/i.test(message) && scheduled) {
+      const items = await listOwnerDocs(uid, 'tasks', 200)
+      const needle = cleanForTitle.toLowerCase()
+      const existing = items.find(t => t.status === 'pending' && needle && String(t.title || '').toLowerCase().includes(needle))
+      if (existing) {
+        await updateDoc(doc(requireDb(), 'users', uid, 'tasks', existing.id), {
+          scheduled,
+          due: due || existing.due || null,
+          reschedules: Math.trunc(Number(existing.reschedules) || 0) + 1,
+          updatedAt: serverTimestamp(),
+        })
+        return {
+          reply: `Rescheduled **${String(existing.title)}** for **${new Date(scheduled).toLocaleString()}**.`,
+          language: 'en-IN',
+          actions: [{ tool: 'schedule_task', id: existing.id }],
+        }
+      }
+    }
+
+    const priority = /\b(urgent|asap|high|critical|important|exam|deadline)\b/i.test(message)
+      ? 'high'
+      : /\b(low|later|optional|someday)\b/i.test(message) ? 'low' : 'medium'
+    const steps = [
+      'Clarify the goal and acceptance criteria',
+      'Work through the core deliverable in a focused block',
+      'Review progress and wrap up remaining details',
+    ]
+    const created = await createTaskInFirestore(uid, { title: cleanForTitle, priority, due, scheduled, steps })
+    const reply = [
+      `Created **${cleanForTitle}** (${priority} priority) and saved it to Firebase.`,
+      scheduled ? `Scheduled for **${new Date(scheduled).toLocaleString()}**.` : '',
+      due ? `Due **${new Date(due).toLocaleDateString()}**.` : '',
+    ].filter(Boolean).join('\n')
+    return { reply, language: 'en-IN', actions: [{ tool: 'create_task', id: created.id }] }
+  }
+
+  return {
+    reply: 'Your Firebase workspace is connected. Ask me to create or schedule a task (for example: "Create a task to review notes" or "Schedule study tomorrow at 5 PM").',
+    language: 'en-IN',
+    actions: [],
+  }
+}
+
 export async function firestoreRequest(
   path: string,
   body: unknown,
@@ -354,6 +517,14 @@ export async function firestoreRequest(
   const [rawPath, rawQuery = ''] = path.split('?')
   const params = new URLSearchParams(rawQuery)
   const data = (body && typeof body === 'object' && !(body instanceof FormData)) ? (body as Record<string, unknown>) : {}
+
+  // Agent (direct Firestore execution for preview mode)
+  if (rawPath === '/agent' && upperVerb === 'POST') {
+    const result = await runClientAgentCommand(uid, String(data.message || ''), {
+      requireScheduled: Boolean(data.require_scheduled),
+    })
+    return { handled: true, data: result }
+  }
 
   // Tasks
   if (rawPath === '/tasks' && upperVerb === 'GET') {

@@ -40,6 +40,7 @@ type QuickAction = {
 export type FloatingBotProps = {
   mode: 'guest' | 'workspace'
   accessMode?: 'guest' | 'user'
+  guestSecondsLeft?: number
   pendingCount?: number
   dueTodayCount?: number
   speaking?: boolean
@@ -227,6 +228,7 @@ function BotMascot({
 export function FloatingBot({
   mode,
   accessMode = 'user',
+  guestSecondsLeft,
   pendingCount = 0,
   dueTodayCount = 0,
   speaking = false,
@@ -320,17 +322,25 @@ export function FloatingBot({
       setTab('voice')
       setOpen(true)
     }
+    const onVoiceEndedByUser = () => {
+      setVoiceSessionActive(false)
+      setVoiceIdleNotice('Voice session ended.')
+      setTab('voice')
+      setOpen(true)
+    }
     window.addEventListener('taskpilot:open-voice', openVoice)
     window.addEventListener('taskpilot:voice-started', onVoiceStarted)
     window.addEventListener('taskpilot:voice-state', onVoiceState)
     window.addEventListener('taskpilot:voice-transcript', onVoiceTranscript)
     window.addEventListener('taskpilot:voice-idle-timeout', onVoiceIdleTimeout)
+    window.addEventListener('taskpilot:voice-ended-by-user', onVoiceEndedByUser)
     return () => {
       window.removeEventListener('taskpilot:open-voice', openVoice)
       window.removeEventListener('taskpilot:voice-started', onVoiceStarted)
       window.removeEventListener('taskpilot:voice-state', onVoiceState)
       window.removeEventListener('taskpilot:voice-transcript', onVoiceTranscript)
       window.removeEventListener('taskpilot:voice-idle-timeout', onVoiceIdleTimeout)
+      window.removeEventListener('taskpilot:voice-ended-by-user', onVoiceEndedByUser)
     }
   }, [])
 
@@ -612,6 +622,25 @@ export function FloatingBot({
     setInput('')
     pushMessage({ role: 'user', text })
     const lower = text.toLowerCase()
+
+    if (/\b(?:end|stop|close|finish|exit|quit)\s+(?:the\s+|this\s+|my\s+)?(?:voice\s+)?(?:session|call|chat|conversation)\b|\b(?:hang\s+up|stop\s+listening|stop\s+talking)\b|సెషన్\s*(?:ఆపు|ముగించు|బంధ్|ఆపండి|ముగించండి)|सेशन\s*(?:बंद|खत्म|समाप्त|रोको|रोकें)/iu.test(text)) {
+      if (recorderRef.current?.state === 'recording') {
+        recorderRef.current.stop()
+        setRecording(false)
+      }
+      if (recordTimerRef.current) {
+        window.clearInterval(recordTimerRef.current)
+        recordTimerRef.current = null
+      }
+      onStopSpeaking?.()
+      if (voiceSessionActive || voiceCaptureLockedRef.current) {
+        window.dispatchEvent(new Event('taskpilot:stop-voice'))
+        setVoiceSessionActive(false)
+        setVoiceIdleNotice('Voice session ended.')
+      }
+      pushMessage({ role: 'bot', text: 'Session ended. Start again anytime you need help!' })
+      return
+    }
 
     if (/^(jump|hop|flip|bounce)!?$/.test(lower)) {
       triggerSuperJump()
@@ -920,8 +949,8 @@ export function FloatingBot({
           </nav>
 
           {tab === 'voice' && mode === 'workspace' && <div className="tp-voice-agent-shortcut">
-            <strong>Live voice agent</strong>
-            <p>{voiceSessionActive ? 'The voice conversation is active. Your words and TaskPilot replies stay here.' : voiceCaptureLocked ? 'Connecting to TaskPilot voice. Your conversation will stay here.' : 'Start a voice session here whenever you are ready.'}</p>
+            <strong>Live voice agent{accessMode === 'guest' && typeof guestSecondsLeft === 'number' ? ` · ${Math.floor(guestSecondsLeft / 60)}:${String(guestSecondsLeft % 60).padStart(2, '0')} left` : ''}</strong>
+            <p>{voiceSessionActive ? 'Listening live. Say "create a task…", "schedule… tomorrow at 5 PM", or "end session" anytime.' : voiceCaptureLocked ? 'Connecting to TaskPilot voice. Your conversation will stay here.' : 'Start a voice session when ready. Say "create a task…", "schedule…", or "end session".'}</p>
             {voiceError && <div className="tp-voice-agent-error" role="alert">{voiceError}</div>}
             {voiceIdleNotice && <div className="tp-voice-agent-status" role="status">{voiceIdleNotice}</div>}
             {liveVoiceLines.length > 0 && <div className="tp-bot-live-transcript" aria-label="Live voice conversation" aria-live="polite">
