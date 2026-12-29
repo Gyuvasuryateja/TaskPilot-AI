@@ -154,7 +154,7 @@ function AuthScreen({ onBack, onGuest, theme, onToggleTheme }: { onBack: () => v
       <div className="auth-card-top"><button className="text-btn welcome-back" onClick={onBack}>← Back to TaskPilot</button><button className="icon-btn" aria-label={theme === 'light' ? 'Switch to dark mode' : 'Switch to light mode'} title={theme === 'light' ? 'Dark mode' : 'Light mode'} onClick={onToggleTheme}>{theme === 'light' ? <Moon size={17} /> : <Sun size={17} />}</button></div>
       <Brand /><div className="eyebrow">PERSONAL EXECUTION WORKSPACE</div>
       <h1>Welcome to TaskPilot</h1>
-      <p>Sign in with your Google account to save and sync your workspace, or continue as a guest. Every user gets 10 minutes of workspace access.</p>
+      <p>Sign in with your Google account for unlimited workspace access, or try as a guest for 10 minutes.</p>
       <button type="button" className="secondary google-auth-btn" disabled={busy} onClick={async () => {
         setBusy(true); setError('')
         try { await signInWithGoogle() }
@@ -334,17 +334,6 @@ function Workspace({ user, mode, guestId, initialPage, theme, onToggleTheme, onO
   const [guestPaused, setGuestPaused] = useState(false)
   const [guestSecondsLeft, setGuestSecondsLeft] = useState(GUEST_TRIAL_LIMIT_SECONDS)
   const pause = useCallback(() => { pauseGuestWork(); setGuestPaused(true) }, [])
-  const [needsSarvamKey, setNeedsSarvamKey] = useState(false)
-  useEffect(() => {
-    if (mode === 'guest') return
-    let active = true
-    const check = () => void request<{ source: string }>('/settings/sarvam-key')
-      .then(s => { if (active) setNeedsSarvamKey(s.source !== 'personal') })
-      .catch(() => {})
-    check()
-    window.addEventListener('taskpilot:key-updated', check)
-    return () => { active = false; window.removeEventListener('taskpilot:key-updated', check) }
-  }, [mode, user.uid])
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false)
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => {
     try { return localStorage.getItem('taskpilot-sidebar-collapsed') === 'true' } catch { return false }
@@ -791,7 +780,7 @@ function Workspace({ user, mode, guestId, initialPage, theme, onToggleTheme, onO
     : !loaded ? <div className="tp-skeleton-stack" aria-busy="true" aria-label="Loading tasks"><div className="tp-skeleton is-tall" /><div className="tp-skeleton is-tall" /><div className="tp-skeleton is-tall" /></div>
     : <div className="empty"><ListChecks size={24} /><strong>{taskStrings.noTasks}</strong><span>{taskStrings.noTasksHint}</span></div>
   return <><div inert={guestPaused} className={['shell', mobileMenuOpen ? 'mobile-menu-open' : '', sidebarCollapsed ? 'sidebar-collapsed' : ''].filter(Boolean).join(' ')}>
-    {!guestPaused && <SessionUsageTracker actorKey={mode === 'guest' ? guestId : user.uid} mode={mode} onPause={pause} onTick={setGuestSecondsLeft} />}
+    {mode === 'guest' && !guestPaused && <SessionUsageTracker actorKey={guestId} mode="guest" onPause={pause} onTick={setGuestSecondsLeft} />}
     {mobileMenuOpen && <button className="mobile-menu-backdrop" aria-label="Close navigation" onClick={() => setMobileMenuOpen(false)} />}
     <aside id="workspace-sidebar" className="sidebar">
       <div className="sidebar-top-row">
@@ -816,18 +805,15 @@ function Workspace({ user, mode, guestId, initialPage, theme, onToggleTheme, onO
       <div className="side-label assistant-label">ASSISTANTS</div>
       <nav>{assistantNav.map(({ name, icon: Icon }) => <button key={name} title={name} className={page === name ? 'nav active' : 'nav'} onClick={() => { setPage(name); setMobileMenuOpen(false); if (name === 'Voice assistant') window.dispatchEvent(new Event('taskpilot:open-voice')) }}><Icon size={18} /><span className="nav-label">{name}</span>{page === name && <ChevronRight className="nav-arrow" size={14} />}</button>)}</nav>
       {mode === 'guest' ? <div className="side-bottom guest-side-bottom">
-        <div className="avatar" title={`Guest session · ${formatTrialTime(guestSecondsLeft)} left`}>G</div><div className="user-info"><strong>Guest session</strong><span>{formatTrialTime(guestSecondsLeft)} of 10:00 left</span></div>
-        <div className={'guest-trial-meter ' + (guestSecondsLeft <= 60 ? 'is-low' : '')} role="progressbar" aria-valuenow={guestSecondsLeft} aria-valuemin={0} aria-valuemax={GUEST_TRIAL_LIMIT_SECONDS} aria-label="Session remaining time"><span style={{ width: `${Math.max(0, Math.min(100, (guestSecondsLeft / GUEST_TRIAL_LIMIT_SECONDS) * 100))}%` }} /></div>
+        <div className="avatar" title={`Guest trial · ${formatTrialTime(guestSecondsLeft)} left`}>G</div><div className="user-info"><strong>Guest trial</strong><span>{formatTrialTime(guestSecondsLeft)} of 10:00 left</span></div>
+        <div className={'guest-trial-meter ' + (guestSecondsLeft <= 60 ? 'is-low' : '')} role="progressbar" aria-valuenow={guestSecondsLeft} aria-valuemin={0} aria-valuemax={GUEST_TRIAL_LIMIT_SECONDS} aria-label="Guest trial remaining time"><span style={{ width: `${Math.max(0, Math.min(100, (guestSecondsLeft / GUEST_TRIAL_LIMIT_SECONDS) * 100))}%` }} /></div>
         <button className="text-btn" onClick={onOpenAuth}>Sign in with Google</button>
         <button className="text-btn guest-reset" onClick={() => setResetPrompt(true)}><RotateCcw size={14} /> Reset data</button>
         <button className="text-btn guest-home" onClick={onHome}><Home size={14} /> Home</button>
-      </div> : <div className="side-bottom user-side-bottom">
-        <div className="user-side-row">
-          <button className="account-sidebar-button" title={`${user.displayName || 'My account'} · ${formatTrialTime(guestSecondsLeft)} left`} onClick={() => openSettings('account')} aria-label="Open My account"><span className="avatar">{(user.displayName || 'U')[0].toUpperCase()}</span><span className="user-info"><strong>{user.displayName || 'My account'}</strong><span>{formatTrialTime(guestSecondsLeft)} of 10:00 left</span></span></button>
-          <button className="icon-btn" title="Home" aria-label="Home" onClick={onHome}><Home size={17} /></button>
-          <button className="icon-btn" title="Sign out" aria-label="Sign out" onClick={onSignOut}><LogOut size={17} /></button>
-        </div>
-        <div className={'guest-trial-meter ' + (guestSecondsLeft <= 60 ? 'is-low' : '')} role="progressbar" aria-valuenow={guestSecondsLeft} aria-valuemin={0} aria-valuemax={GUEST_TRIAL_LIMIT_SECONDS} aria-label="Session remaining time"><span style={{ width: `${Math.max(0, Math.min(100, (guestSecondsLeft / GUEST_TRIAL_LIMIT_SECONDS) * 100))}%` }} /></div>
+      </div> : <div className="side-bottom">
+        <button className="account-sidebar-button" title={user.displayName || 'My account'} onClick={() => openSettings('account')} aria-label="Open My account"><span className="avatar">{(user.displayName || 'U')[0].toUpperCase()}</span><span className="user-info"><strong>{user.displayName || 'My account'}</strong><span>My account · Unlimited</span></span></button>
+        <button className="icon-btn" title="Home" aria-label="Home" onClick={onHome}><Home size={17} /></button>
+        <button className="icon-btn" title="Sign out" aria-label="Sign out" onClick={onSignOut}><LogOut size={17} /></button>
       </div>}
     </aside>
     <main className="main"><header className="topbar">
@@ -847,7 +833,6 @@ function Workspace({ user, mode, guestId, initialPage, theme, onToggleTheme, onO
       {notice && <div className="toast" role="status">{notice}
         {/^(Schedule saved|Task saved|Task updated)\. View it in Tasks\.$/.test(notice) && <button onClick={() => { setPage('Tasks'); setNotice('') }}>View tasks</button>}
         <button title="Read reminder aloud" onClick={() => void speak(notice)}><Volume2 size={15} /></button></div>}
-      {needsSarvamKey && page !== 'Settings' && <div className="notice" role="status"><span>Add your personal Sarvam API key to unlock AI features.</span><button className="text-btn" onClick={() => setPage('Settings')}>Open Settings</button></div>}
       <div key={page} className="fx-page-enter">
       {page === 'Overview' && <>
         <div className="heading"><div><div className="eyebrow">EXECUTION OVERVIEW</div><h1>Your command center</h1><p>Plan clearly. Focus deeply. Move work forward in your language.</p></div>
@@ -1050,15 +1035,12 @@ function Workspace({ user, mode, guestId, initialPage, theme, onToggleTheme, onO
       <div className="button-row modal-actions"><button className="secondary" disabled={importBusy} onClick={skipGuestImport}>Skip</button><button className="primary" disabled={importBusy} onClick={() => void importGuestData()}>{importBusy ? 'Importing…' : 'Import'}</button></div>
     </div></div>}
   </div>
-    {guestPaused && createPortal(<div className="overlay"><div className="modal" role="dialog" aria-modal="true" aria-labelledby="guest-pause-title">
-      <div className="eyebrow">10-MINUTE LIMIT REACHED</div><h2 id="guest-pause-title">Your 10-minute session has ended</h2>
-      <p>{mode === 'guest'
-        ? 'You have used your 10-minute session as a guest. Sign in with Google to start a 10-minute account session, or return home.'
-        : 'You have used your 10-minute session for this account. Return home or sign out when you are ready.'}</p>
+    {mode === 'guest' && guestPaused && createPortal(<div className="overlay"><div className="modal" role="dialog" aria-modal="true" aria-labelledby="guest-pause-title">
+      <div className="eyebrow">10-MINUTE TRIAL ENDED</div><h2 id="guest-pause-title">Sign in with Google to continue</h2>
+      <p>You have used your 10-minute guest session. Sign in with Google for unlimited workspace access.</p>
       <div className="button-row modal-actions">
-        {mode === 'guest'
-          ? <><button className="primary" onClick={onOpenAuth}>Continue with Google</button><button className="secondary" onClick={onHome}>Back to home</button></>
-          : <><button className="primary" onClick={onHome}>Back to home</button><button className="secondary" onClick={onSignOut}>Sign out</button></>}
+        <button className="primary" onClick={onOpenAuth}>Continue with Google</button>
+        <button className="secondary" onClick={onHome}>Back to home</button>
       </div>
     </div></div>, document.body)}
   </>

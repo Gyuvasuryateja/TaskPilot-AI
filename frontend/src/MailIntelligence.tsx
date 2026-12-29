@@ -13,7 +13,7 @@ import {
   Unplug,
 } from 'lucide-react'
 import { request } from './api'
-import { clearGmailAccessToken, connectGmail, getGmailAccessToken } from './firebase'
+import { clearGmailAccessToken, connectGmail, firebaseProjectId, getGmailAccessToken } from './firebase'
 import {
   GmailAuthError,
   GmailScopeError,
@@ -255,9 +255,31 @@ export function MailIntelligence({
               <strong>{error}</strong>
               {/Gmail|403|permission|scope|API/i.test(error) && (
                 <ul className="mail-troubleshoot-list">
-                  <li>On the Google consent screen, tick the checkbox to allow TaskPilot to view your Gmail messages.</li>
-                  <li>In Google Cloud Console for your Firebase project, enable the <strong>Gmail API</strong> under APIs &amp; Services.</li>
-                  <li>If your OAuth consent screen is in Testing mode, add your email under Test Users.</li>
+                  <li>
+                    {firebaseProjectId ? (
+                      <>
+                        Enable the <strong>Gmail API</strong> for project <code>{firebaseProjectId}</code>:{' '}
+                        <a href={`https://console.cloud.google.com/apis/library/gmail.googleapis.com?project=${encodeURIComponent(firebaseProjectId)}`} target="_blank" rel="noopener noreferrer">
+                          Open Gmail API in Google Cloud Console
+                        </a>
+                      </>
+                    ) : (
+                      <>In Google Cloud Console for your Firebase project, enable the <strong>Gmail API</strong> under APIs &amp; Services.</>
+                    )}
+                  </li>
+                  <li>
+                    {firebaseProjectId ? (
+                      <>
+                        If your consent screen is in Testing mode, add your email under Test Users:{' '}
+                        <a href={`https://console.cloud.google.com/apis/credentials/consent?project=${encodeURIComponent(firebaseProjectId)}`} target="_blank" rel="noopener noreferrer">
+                          Open OAuth Consent Screen
+                        </a>
+                      </>
+                    ) : (
+                      <>If your OAuth consent screen is in Testing mode, add your email under Test Users.</>
+                    )}
+                  </li>
+                  <li>On the Google sign-in screen, tick the checkbox to allow TaskPilot to view your Gmail messages, then wait ~1 minute after enabling Gmail API before retrying.</li>
                 </ul>
               )}
             </div>
@@ -323,8 +345,19 @@ export function MailIntelligence({
           </div>
           {/Gmail|403|permission|scope|API/i.test(error) && (
             <ul className="mail-troubleshoot-list">
+              <li>
+                {firebaseProjectId ? (
+                  <>
+                    Enable the <strong>Gmail API</strong> for project <code>{firebaseProjectId}</code>:{' '}
+                    <a href={`https://console.cloud.google.com/apis/library/gmail.googleapis.com?project=${encodeURIComponent(firebaseProjectId)}`} target="_blank" rel="noopener noreferrer">
+                      Open Gmail API in Google Cloud Console
+                    </a>
+                  </>
+                ) : (
+                  <>Ensure the <strong>Gmail API</strong> is enabled in your Google Cloud project under APIs &amp; Services.</>
+                )}
+              </li>
               <li>On the Google consent screen, tick the checkbox to allow TaskPilot to view your Gmail messages.</li>
-              <li>Ensure the <strong>Gmail API</strong> is enabled in your Google Cloud project under APIs &amp; Services.</li>
               <li>If your consent screen is in Testing mode, add your email under Test Users.</li>
             </ul>
           )}

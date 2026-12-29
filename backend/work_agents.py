@@ -75,17 +75,18 @@ class ScheduleInput(BaseModel):
 
 
 def managed_key(uid=None, key_resolver=None):
-    if uid and uid.startswith("guest_"):
-        key = os.getenv("SARVAM_MANAGED_AGENTS_API_KEY") or os.getenv("SARVAM_API_KEY")
-        if not key:
-            raise HTTPException(503, "Sarvam Managed Agents is not configured on the backend.")
-        return key
-    if uid and key_resolver:
-        key = (key_resolver(uid) or "").strip()
-        if not key:
-            raise HTTPException(403, "Add your personal Sarvam API key in Settings to use AI features.")
-        return key
-    raise HTTPException(403, "Add your personal Sarvam API key in Settings to use AI features.")
+    platform_key = (os.getenv("SARVAM_MANAGED_AGENTS_API_KEY") or os.getenv("SARVAM_API_KEY") or "").strip()
+    if uid and not uid.startswith("guest_") and key_resolver:
+        try:
+            personal = (key_resolver(uid) or "").strip()
+            if personal:
+                return personal
+        except HTTPException:
+            if not platform_key:
+                raise
+    if platform_key:
+        return platform_key
+    raise HTTPException(503, "Sarvam Managed Agents is not configured on the backend.")
 
 
 def managed_request(method, path, body=None, timeout=30, uid=None, key_resolver=None):

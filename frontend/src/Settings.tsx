@@ -90,14 +90,15 @@ function SettingsContent({ account, onSignIn }: { account: AccountDetails; onSig
     </section>
     <NotificationSettingsBoundary><PushNotificationSettings /></NotificationSettingsBoundary>
     {account.kind !== 'guest' && <section className="panel key-settings-panel">
-      <div className="panel-head"><div><div className="eyebrow">SARVAM API ACCESS</div><h2><KeyRound size={20} /> Bring your own key</h2></div>
+      <div className="panel-head"><div><div className="eyebrow">SARVAM API ACCESS</div><h2><KeyRound size={20} /> Optional personal key</h2></div>
         <span className={'pill ' + (status?.source === 'personal' ? 'high' : status?.configured ? 'medium' : 'low')}>{statusUnavailable ? 'Unavailable' : !status ? 'Checking' : status.source === 'personal' ? 'Personal key' : status.source === 'platform' ? 'Workspace key' : 'Not configured'}</span>
       </div>
-      <p>Get a personal key from Sarvam, then paste it below to unlock AI features. Usage follows your Sarvam plan.</p>
+      <p>AI features run automatically using TaskPilot&apos;s workspace key—no personal key is required. You can optionally save your own Sarvam key below to use your personal plan.</p>
       <a className="secondary" href="https://indus.sarvam.ai/key-management" target="_blank" rel="noopener noreferrer">Get a Sarvam API key</a>
-      <p>Your key is sent directly to the TaskPilot backend over HTTPS, validated there, encrypted at rest, and never returned to this page. Sarvam requests for supported products use your saved key.</p>
-      {status?.source === 'personal' && <div className="key-status key-status-ok"><ShieldCheck size={18} /><div><strong>Connected · {status.masked} · EmbeddingGemma 2 access verified</strong><small>Note: Voice Agents access for app <code>Conversatio-8bd4cb55-be30</code> is permissioned separately from EmbeddingGemma 2. If Voice calls return 401/403, create or enable a key with Voice Agents access in workspace <code>01a2a7e5-dd88-7257-91ea-1bc1fc391f07</code>.</small></div></div>}
-      {status?.source === 'none' && <div className="key-status">No personal Sarvam API key saved yet. Signed-in accounts require their own key to use AI features.</div>}
+      <p>If saved, your key is sent directly to the TaskPilot backend over HTTPS, validated there, encrypted at rest, and never returned to this page.</p>
+      {status?.source === 'personal' && <div className="key-status key-status-ok"><ShieldCheck size={18} /><div><strong>Connected · {status.masked} · EmbeddingGemma 2 access verified</strong><small>Note: Voice Agents access for app <code>Conversatio-8bd4cb55-be30</code> is permissioned separately from EmbeddingGemma 2. If Voice calls return 401/403, the workspace key is used as a fallback when available.</small></div></div>}
+      {status?.source === 'platform' && <div className="key-status key-status-ok"><ShieldCheck size={18} /><div><strong>Using workspace key automatically</strong><small>No personal Sarvam API key is required for AI features.</small></div></div>}
+      {status?.source === 'none' && <div className="key-status">No personal Sarvam API key saved. AI features use the backend&apos;s configured workspace key automatically.</div>}
       {statusUnavailable && <div className="key-status" role="status">
         <span>Key status could not be loaded. Your account details and notification settings remain available.</span>
         {error.startsWith('Workspace storage quota') && <a href={firebaseUsageUrl} target="_blank" rel="noopener noreferrer">View Firestore usage</a>}

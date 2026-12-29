@@ -200,25 +200,15 @@ def user(
         actor_store.guest_seen[uid] = time.time()
     else:
         raise HTTPException(401, 'Sign in or use a guest workspace ID.')
-    if request.url.path not in ("/api/guest-usage", "/api/usage", "/api/guest-data"):
+    if uid.startswith("guest_") and request.url.path not in ("/api/guest-usage", "/api/usage", "/api/guest-data"):
         if actor_store.guest_usage_seconds(uid) >= GUEST_TRIAL_SECONDS:
-            detail = (
-                "Guest trial has ended. Sign in with Google to continue."
-                if uid.startswith("guest_")
-                else "Your 10-minute session limit has been reached."
-            )
-            raise HTTPException(403, detail)
+            raise HTTPException(403, "Guest trial has ended. Sign in with Google to continue.")
     if not uid.startswith(("guest_", "local_")) and firestore_cooldown_remaining():
         raise HTTPException(503, "Workspace storage quota is exhausted. Check Firebase Firestore usage or try again after the quota resets.",
                             headers={"Retry-After": str(firestore_cooldown_remaining())})
     request.state.actor_uid = uid
     request.state.is_guest = uid.startswith("guest_")
     _rate_actor(request, uid)
-    path = request.url.path
-    ai_paths = ("/agent", "/work/", "/digital-twin/", "/voice-agent/", "/transcribe", "/speak", "/translate", "/dictate", "/document-intake", "/dubbing", "/website", "/books", "/youtube", "/research", "/triage", "/automation/plan")
-    if not uid.startswith("guest_") and (any(path.startswith(prefix) for prefix in ai_paths) or (path.startswith("/tasks/") and path.endswith("/triage"))):
-        if not user_ref(uid).collection("settings").document("sarvam_api_key").get().exists:
-            raise HTTPException(403, "Add your personal Sarvam API key in Settings to use AI features.")
     return uid
 
 
@@ -257,20 +247,23 @@ def encryption_box():
 
 
 def user_sarvam_key(uid):
-    if not uid:
-        raise HTTPException(403, "Add your personal Sarvam API key in Settings to use AI features.")
-    if uid.startswith("guest_"):
-        return os.getenv("SARVAM_API_KEY", "").strip()
+    platform_key = os.getenv("SARVAM_API_KEY", "").strip()
+    if not uid or uid.startswith("guest_"):
+        return platform_key
     stored = user_ref(uid).collection("settings").document("sarvam_api_key").get()
     if stored.exists:
         cipher = (stored.to_dict() or {}).get("ciphertext", "")
         if not cipher:
+            if platform_key:
+                return platform_key
             raise HTTPException(503, "Your saved Sarvam key could not be read. Remove it and save it again.")
         try:
             return encryption_box().decrypt(cipher.encode("ascii")).decode("utf-8")
         except (InvalidToken, UnicodeDecodeError, ValueError):
+            if platform_key:
+                return platform_key
             raise HTTPException(503, "Your saved Sarvam key could not be decrypted. Check backend encryption configuration.") from None
-    raise HTTPException(403, "Add your personal Sarvam API key in Settings to use AI features.")
+    return platform_key
 
 
 class SarvamKeyInput(BaseModel):
@@ -283,6 +276,8 @@ def sarvam_key_status(uid=Depends(signed_in_user)):
     if stored.exists:
         key = user_sarvam_key(uid)
         return {"configured": True, "source": "personal", "masked": "••••" + key[-4:], "embedding_access": True}
+    if os.getenv("SARVAM_API_KEY", "").strip():
+        return {"configured": True, "source": "platform", "masked": None, "embedding_access": None}
     return {"configured": False, "source": "none", "masked": None, "embedding_access": None}
 
 
@@ -892,12 +887,10 @@ def voice_agent_signed_url(
         raise HTTPException(404, "Voice agent not found")
     if interaction_type != "call":
         raise HTTPException(422, "Only voice calls are supported")
-    if uid.startswith("guest_"):
-        key = os.getenv("SARVAM_VOICE_AGENT_API_KEY")
-        if not key:
-            raise HTTPException(503, "Sarvam Voice Agents is not configured")
-    else:
-        key = user_sarvam_key(uid)
+    platform_voice_key = (os.getenv("SARVAM_VOICE_AGENT_API_KEY") or os.getenv("SARVAM_API_KEY") or "").strip()
+    key = platform_voice_key if uid.startswith("guest_") else (user_sarvam_key(uid) or platform_voice_key)
+    if not key:
+        raise HTTPException(503, "Sarvam Voice Agents is not configured")
     query = {"interaction_type": interaction_type}
     if version is not None:
         query["version"] = str(version)
@@ -909,13 +902,15 @@ def voice_agent_signed_url(
         with urlopen(req, timeout=20) as response:
             return json.loads(response.read())
     except HTTPError as exc:
+        if not uid.startswith("guest_") and exc.code in (401, 403) and platform_voice_key and key != platform_voice_key:
+            try:
+                fallback_req = URLRequest(upstream, headers={"X-API-Key": platform_voice_key}, method="GET")
+                with urlopen(fallback_req, timeout=20) as response:
+                    return json.loads(response.read())
+            except (HTTPError, URLError, TimeoutError, json.JSONDecodeError):
+                pass
         detail = exc.read().decode("utf-8", errors="replace")[:500]
         log.warning("Sarvam Voice Agent signed URL request returned %s", exc.code)
-        if not uid.startswith("guest_") and exc.code in (401, 403):
-            raise HTTPException(
-                exc.code,
-                "Your personal Sarvam API key does not have Voice Agents access for app Conversatio-8bd4cb55-be30 (EmbeddingGemma 2 verification is separate). Enable Voice Agents permission for this key in Sarvam Console, or create a key inside workspace 01a2a7e5-dd88-7257-91ea-1bc1fc391f07.",
-            ) from None
         raise HTTPException(exc.code if 400 <= exc.code < 500 else 502,
                             detail or "Sarvam Voice Agent could not start") from None
     except (URLError, TimeoutError, json.JSONDecodeError):

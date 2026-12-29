@@ -123,9 +123,9 @@ async function requestImpl<T>(path: string, body?: unknown, method?: string, tim
   const attempts = verb.toUpperCase() === 'GET' ? 2 : 1
   for (let attempt = 0; attempt < attempts; attempt++) {
     const controller = new AbortController()
-    const sessionSignal = path === '/api/guest-usage' || path === '/api/usage' ? null : guestRequests.signal
+    const sessionSignal = !guestModeEnabled || path === '/api/guest-usage' || path === '/api/usage' ? null : guestRequests.signal
     const stop = () => controller.abort()
-    if (sessionSignal?.aborted) throw new Error(guestModeEnabled ? 'Guest access is paused.' : 'Your 10-minute session limit has been reached.')
+    if (sessionSignal?.aborted) throw new Error('Guest access is paused.')
     sessionSignal?.addEventListener('abort', stop)
     const timer = setTimeout(() => controller.abort(), verb.toUpperCase() === 'GET' ? Math.min(timeoutMs, 20000) : timeoutMs)
     try {
@@ -166,18 +166,18 @@ async function requestImpl<T>(path: string, body?: unknown, method?: string, tim
 export async function streamRequest(
   path: string, body: unknown, onEvent: (event: Record<string, unknown>) => void, signal?: AbortSignal,
 ): Promise<void> {
-  const sessionSignal = guestRequests.signal
+  const sessionSignal = guestModeEnabled ? guestRequests.signal : null
   const controller = new AbortController()
   const stop = () => controller.abort()
-  if (sessionSignal.aborted || signal?.aborted) throw new Error('Request paused.')
-  sessionSignal.addEventListener('abort', stop)
+  if (sessionSignal?.aborted || signal?.aborted) throw new Error('Request paused.')
+  sessionSignal?.addEventListener('abort', stop)
   signal?.addEventListener('abort', stop)
   const track = guestModeEnabled
   if (track) pendingWork++
   try { await streamRequestImpl(path, body, onEvent, controller.signal) }
   finally {
     if (track) pendingWork--
-    sessionSignal.removeEventListener('abort', stop)
+    sessionSignal?.removeEventListener('abort', stop)
     signal?.removeEventListener('abort', stop)
   }
 }
@@ -378,35 +378,15 @@ function localWorkspaceRequest(
   const data = (body && typeof body === 'object' && !(body instanceof FormData)) ? (body as Record<string, unknown>) : {}
   const store = readLocalStore(uid)
   const save = () => writeLocalStore(uid, store)
-  const usageStorageKey = `taskpilot_user_used_seconds:${uid}`
-  const limitSeconds = 600
-  const readUsed = () => {
-    try {
-      const saved = Number(localStorage.getItem(usageStorageKey) || '0')
-      return Number.isFinite(saved) && saved > 0 ? Math.min(limitSeconds, saved) : 0
-    } catch { return 0 }
-  }
-
   if (rawPath === '/api/usage' && upperVerb === 'POST') {
-    const inc = Math.min(5, Math.max(0, Number(data.seconds) || 0))
-    const used = Math.min(limitSeconds, readUsed() + inc)
-    try { localStorage.setItem(usageStorageKey, String(used.toFixed(1))) } catch { /* Optional mirror. */ }
     return {
       handled: true,
-      data: {
-        paused: used >= limitSeconds,
-        used: Number(used.toFixed(2)),
-        remaining: Number(Math.max(0, limitSeconds - used).toFixed(2)),
-        limit: limitSeconds,
-      },
+      data: { paused: false, used: 0, remaining: null, limit: null, unlimited: true },
     }
-  }
-  if (readUsed() >= limitSeconds) {
-    throw new Error('Your 10-minute session limit has been reached.')
   }
 
   if (rawPath === '/settings/sarvam-key' && upperVerb === 'GET') {
-    return { handled: true, data: { configured: false, source: 'none', masked: null, embedding_access: null } }
+    return { handled: true, data: { configured: true, source: 'platform', masked: null, embedding_access: null } }
   }
   if (rawPath === '/tasks' && upperVerb === 'GET') return { handled: true, data: store.tasks }
   if (rawPath === '/tasks' && upperVerb === 'POST') {

@@ -90,18 +90,15 @@ function usageKey(actor) {
 }
 
 function isActorExpired(actor) {
-  const key = usageKey(actor)
-  return Boolean(key) && (guestUsage.get(key) || 0) >= SESSION_LIMIT_SECONDS
+  return actor?.kind === 'guest' && (guestUsage.get(actor.guestId) || 0) >= SESSION_LIMIT_SECONDS
 }
 
 function isGuestExpired(actor) {
   return isActorExpired(actor)
 }
 
-function expiredMessage(actor) {
-  return actor?.kind === 'guest'
-    ? 'Guest trial has ended. Sign in with Google to continue.'
-    : 'Your 10-minute session limit has been reached.'
+function expiredMessage() {
+  return 'Guest trial has ended. Sign in with Google to continue.'
 }
 
 function requireActor(req, res, next) {
@@ -110,7 +107,7 @@ function requireActor(req, res, next) {
     return res.status(401).json({ detail: 'Open a guest workspace or sign in first.' })
   }
   if (isActorExpired(actor) && req.path !== '/api/usage' && req.path !== '/api/guest-usage' && req.path !== '/api/guest-data') {
-    return res.status(403).json({ detail: expiredMessage(actor) })
+    return res.status(403).json({ detail: expiredMessage() })
   }
   req.actor = actor
   next()
@@ -120,9 +117,6 @@ function requireSignedIn(req, res, next) {
   const actor = resolveActor(req)
   if (!actor || actor.kind === 'guest') {
     return res.status(401).json({ detail: 'Please sign in to access this feature.' })
-  }
-  if (isActorExpired(actor) && req.path !== '/api/usage') {
-    return res.status(403).json({ detail: expiredMessage(actor) })
   }
   req.actor = actor
   next()
@@ -419,6 +413,9 @@ function recordActorUsage(actor, rawSeconds) {
 }
 
 app.post('/api/usage', requireActor, (req, res) => {
+  if (req.actor.kind !== 'guest') {
+    return res.json({ paused: false, used: 0, remaining: null, limit: null, unlimited: true })
+  }
   res.json(recordActorUsage(req.actor, req.body?.seconds))
 })
 
