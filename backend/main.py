@@ -24,6 +24,7 @@ import firebase_admin
 from dotenv import load_dotenv
 from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import JSONResponse, StreamingResponse
 from google.api_core.exceptions import ResourceExhausted, RetryError
 from firebase_admin import auth, credentials, firestore
@@ -111,6 +112,7 @@ async def lifespan(app):
 
 
 app = FastAPI(title="TaskPilot AI", version="1.0.0", lifespan=lifespan)
+app.add_middleware(GZipMiddleware, minimum_size=500)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=os.getenv("FRONTEND_ORIGIN", "http://localhost:5173,http://localhost:5174").split(","),
@@ -246,24 +248,41 @@ def encryption_box():
         raise HTTPException(503, "Per-user key storage configuration is invalid.") from None
 
 
+_SARVAM_KEY_CACHE: dict[str, tuple[float, str]] = {}
+_SARVAM_KEY_CACHE_TTL = 60.0
+_SARVAM_CLIENT_CACHE: dict[tuple[str, int | None], SarvamAI] = {}
+
+
+def _invalidate_sarvam_key_cache(uid: str):
+    _SARVAM_KEY_CACHE.pop(uid, None)
+
+
 def user_sarvam_key(uid):
     platform_key = os.getenv("SARVAM_API_KEY", "").strip()
     if not uid or uid.startswith("guest_"):
         return platform_key
+    cached = _SARVAM_KEY_CACHE.get(uid)
+    now_mono = time.monotonic()
+    if cached and cached[0] > now_mono:
+        return cached[1] or platform_key
     stored = user_ref(uid).collection("settings").document("sarvam_api_key").get()
+    resolved = ""
     if stored.exists:
         cipher = (stored.to_dict() or {}).get("ciphertext", "")
         if not cipher:
             if platform_key:
+                _SARVAM_KEY_CACHE[uid] = (now_mono + _SARVAM_KEY_CACHE_TTL, "")
                 return platform_key
             raise HTTPException(503, "Your saved Sarvam key could not be read. Remove it and save it again.")
         try:
-            return encryption_box().decrypt(cipher.encode("ascii")).decode("utf-8")
+            resolved = encryption_box().decrypt(cipher.encode("ascii")).decode("utf-8")
         except (InvalidToken, UnicodeDecodeError, ValueError):
             if platform_key:
+                _SARVAM_KEY_CACHE[uid] = (now_mono + _SARVAM_KEY_CACHE_TTL, "")
                 return platform_key
             raise HTTPException(503, "Your saved Sarvam key could not be decrypted. Check backend encryption configuration.") from None
-    return platform_key
+    _SARVAM_KEY_CACHE[uid] = (now_mono + _SARVAM_KEY_CACHE_TTL, resolved)
+    return resolved or platform_key
 
 
 class SarvamKeyInput(BaseModel):
@@ -272,10 +291,22 @@ class SarvamKeyInput(BaseModel):
 
 @app.get("/settings/sarvam-key")
 def sarvam_key_status(uid=Depends(signed_in_user)):
-    stored = user_ref(uid).collection("settings").document("sarvam_api_key").get()
-    if stored.exists:
-        key = user_sarvam_key(uid)
-        return {"configured": True, "source": "personal", "masked": "••••" + key[-4:], "embedding_access": True}
+    cached = _SARVAM_KEY_CACHE.get(uid)
+    if cached and cached[0] > time.monotonic():
+        if cached[1]:
+            return {"configured": True, "source": "personal", "masked": "••••" + cached[1][-4:], "embedding_access": True}
+    else:
+        stored = user_ref(uid).collection("settings").document("sarvam_api_key").get()
+        if stored.exists:
+            cipher = (stored.to_dict() or {}).get("ciphertext", "")
+            if cipher:
+                try:
+                    key = encryption_box().decrypt(cipher.encode("ascii")).decode("utf-8")
+                    _SARVAM_KEY_CACHE[uid] = (time.monotonic() + _SARVAM_KEY_CACHE_TTL, key)
+                    return {"configured": True, "source": "personal", "masked": "••••" + key[-4:], "embedding_access": True}
+                except (InvalidToken, UnicodeDecodeError, ValueError):
+                    pass
+        _SARVAM_KEY_CACHE[uid] = (time.monotonic() + _SARVAM_KEY_CACHE_TTL, "")
     if os.getenv("SARVAM_API_KEY", "").strip():
         return {"configured": True, "source": "platform", "masked": None, "embedding_access": None}
     return {"configured": False, "source": "none", "masked": None, "embedding_access": None}
@@ -308,12 +339,14 @@ def save_sarvam_key(data: SarvamKeyInput, uid=Depends(signed_in_user)):
         "ciphertext": box.encrypt(key.encode("utf-8")).decode("ascii"), "updated": now(),
         "validated_capability": "embeddinggemma-2",
     })
+    _SARVAM_KEY_CACHE[uid] = (time.monotonic() + _SARVAM_KEY_CACHE_TTL, key)
     return {"configured": True, "source": "personal", "masked": "••••" + key[-4:], "embedding_access": True}
 
 
 @app.delete("/settings/sarvam-key")
 def delete_sarvam_key(uid=Depends(signed_in_user)):
     user_ref(uid).collection("settings").document("sarvam_api_key").delete()
+    _invalidate_sarvam_key_cache(uid)
     return {"configured": False, "source": "none", "masked": None, "embedding_access": None}
 
 
@@ -625,7 +658,7 @@ def schedule_all():
         except Exception:
             log.exception("Automation scheduling failed for a workspace")
         try:
-            research_tick(doc.id, user_ref, LANGUAGE_NAMES, user_sarvam_key)
+            research_tick(doc.id, user_ref, LANGUAGE_NAMES, user_sarvam_key, sarvam)
         except (ResourceExhausted, RetryError):
             raise
         except Exception:
@@ -835,7 +868,14 @@ def sarvam(timeout=None, uid=None, force_platform=False):
     key = os.getenv("SARVAM_API_KEY", "").strip() if force_platform else user_sarvam_key(uid)
     if not key:
         raise HTTPException(503, "Sarvam is not configured on the server.")
-    return SarvamAI(api_subscription_key=key, **({"timeout": timeout} if timeout else {}))
+    cache_key = (hashlib.sha256(key.encode("utf-8")).hexdigest(), int(timeout) if timeout is not None else None)
+    client = _SARVAM_CLIENT_CACHE.get(cache_key)
+    if client is None:
+        if len(_SARVAM_CLIENT_CACHE) > 64:
+            _SARVAM_CLIENT_CACHE.clear()
+        client = SarvamAI(api_subscription_key=key, **({"timeout": timeout} if timeout else {}))
+        _SARVAM_CLIENT_CACHE[cache_key] = client
+    return client
 
 
 MODEL_PRICES_INR = {

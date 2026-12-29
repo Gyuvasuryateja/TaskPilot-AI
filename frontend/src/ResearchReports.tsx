@@ -15,6 +15,12 @@ export function ResearchReports({ timezone, language, guest, onSignIn }: { timez
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
   const [selected, setSelected] = useState('')
+  const refreshReports = useCallback(async () => {
+    setReports(await request<Report[]>('/research/reports'))
+  }, [])
+  const refreshSchedules = useCallback(async () => {
+    setSchedules(await request<Schedule[]>('/research/schedules'))
+  }, [])
   const refresh = useCallback(async () => {
     const [r, s] = await Promise.all([request<Report[]>('/research/reports'), request<Schedule[]>('/research/schedules')])
     setReports(r); setSchedules(s)
@@ -25,9 +31,20 @@ export function ResearchReports({ timezone, language, guest, onSignIn }: { timez
   const running = reports.some(r => r.status === 'running' || r.status === 'starting')
   useEffect(() => {
     if (!running || guest) return
-    const timer = window.setInterval(() => void refresh().catch(e => setError(e.message)), 30000)
-    return () => window.clearInterval(timer)
-  }, [running, guest, refresh])
+    let polls = 0
+    let timer = 0
+    let cancelled = false
+    const schedule = () => {
+      if (cancelled) return
+      const delay = polls < 12 ? 5000 : 15000
+      timer = window.setTimeout(() => {
+        polls++
+        void refreshReports().catch(e => setError(e.message)).finally(schedule)
+      }, delay)
+    }
+    schedule()
+    return () => { cancelled = true; window.clearTimeout(timer) }
+  }, [running, guest, refreshReports])
   async function submit(daily: boolean) {
     if (topic.trim().length < 5) { setError('Enter a research topic with at least five characters.'); return }
     setBusy(true); setError(''); setNotice('')
@@ -35,6 +52,7 @@ export function ResearchReports({ timezone, language, guest, onSignIn }: { timez
       if (daily) {
         await request('/research/schedules', { topic: topic.trim(), time, timezone, language })
         setNotice('Daily research schedule saved.')
+        setTopic(''); await refreshSchedules()
       } else {
         const result = await request<{ id: string; status?: string }>('/research/reports', { topic: topic.trim(), language })
         setSelected(result.id)
@@ -43,15 +61,15 @@ export function ResearchReports({ timezone, language, guest, onSignIn }: { timez
             ? 'Research report ready (generated via Sarvam 105B without live web citations). Review it below.'
             : 'Research started. The report will appear here when it is ready.',
         )
+        setTopic(''); await refreshReports()
       }
-      setTopic(''); await refresh()
     } catch (e) { setError((e as Error).message) } finally { setBusy(false) }
   }
   async function changeSchedule(item: Schedule, remove = false) {
     setError('')
     try {
       await request(`/research/schedules/${item.id}${remove ? '' : '?enabled=' + !item.enabled}`, undefined, remove ? 'DELETE' : 'PATCH')
-      await refresh()
+      await refreshSchedules()
     } catch (e) { setError((e as Error).message) }
   }
   function download(item: Report) {
@@ -85,7 +103,7 @@ export function ResearchReports({ timezone, language, guest, onSignIn }: { timez
         {reports.map(r => <button className="research-row research-select" key={r.id} onClick={() => setSelected(r.id)}><FileText size={18} /><span><strong>{r.topic}</strong><small>{r.status.replaceAll('_', ' ')} · {new Date(r.created).toLocaleString()}</small></span></button>)}
         {current && <div className="research-detail"><h3>{current.topic}</h3>{current.error && <p className="error">{current.error}</p>}
           {current.status === 'needs_review' && <p className="notice">Sarvam returned no source citations. Review this report before relying on it.</p>}
-          {current.report ? <><div className="research-text">{current.report}</div><h4>Sources</h4>{(current.sources || []).map(s => <a key={s.url} href={s.url} target="_blank" rel="noopener noreferrer">{s.title} <ExternalLink size={14} /></a>)}
+          {current.report ? <><div className="research-text">{current.report}</div>{(current.sources || []).length > 0 && <><h4>Sources</h4>{(current.sources || []).map(s => <a key={s.url} href={s.url} target="_blank" rel="noopener noreferrer">{s.title} <ExternalLink size={14} /></a>)}</>}
             <button className="secondary" onClick={() => download(current)}><Download size={16} /> Download report</button></> : !current.error && <p>Research is still running. Refresh to check progress.</p>}
         </div>}
       </section>

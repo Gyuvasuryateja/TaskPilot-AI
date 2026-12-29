@@ -20,5 +20,16 @@ export default defineConfig({
   build: {
     outDir: path.join(frontendDir, 'dist'),
     emptyOutDir: true,
+    rollupOptions: {
+      output: {
+        manualChunks: {
+          react: ['react', 'react-dom'],
+          firebase: ['firebase/app', 'firebase/auth', 'firebase/firestore'],
+          charts: ['recharts'],
+          three: ['three'],
+          icons: ['lucide-react'],
+        },
+      },
+    },
   },
 })

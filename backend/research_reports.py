@@ -3,6 +3,7 @@ import logging
 import os
 import re
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -10,7 +11,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
-from work_agents import managed_request
+from work_agents import managed_request, start_managed_conversation
 
 log = logging.getLogger("taskpilot.research")
 UTC = timezone.utc
@@ -64,15 +65,29 @@ def _fallback_research_report(uid, ref, topic, language, languages, sarvam_clien
         "Do NOT invent URLs, fake citations, or pretend you browsed live pages today. "
         "Explicitly note if a fact may require verification against current news."
     )
-    for force_platform in (False, True):
+    messages = [
+        {"role": "system", "content": "You are a factual research analyst. Never fabricate sources or URLs."},
+        {"role": "user", "content": prompt},
+    ]
+    for force_platform in (True, False):
         try:
-            client = sarvam_client(timeout=90, uid=uid, force_platform=force_platform) if force_platform else sarvam_client(timeout=90, uid=uid)
-            result = client.chat.completions_v2(
-                model="sarvam-105b", max_tokens=2200, reasoning_effort="low",
-                messages=[{"role": "system", "content": "You are a factual research analyst. Never fabricate sources or URLs."},
-                          {"role": "user", "content": prompt}],
-            )
-            report = (result.choices[0].message.content or "").strip()[:50000]
+            try:
+                client = sarvam_client(timeout=90, uid=uid, force_platform=force_platform)
+            except TypeError:
+                client = sarvam_client(timeout=90, uid=None if force_platform else uid)
+            result = None
+            if hasattr(client.chat, "completions_v2"):
+                try:
+                    result = client.chat.completions_v2(
+                        model="sarvam-105b", max_tokens=2200, reasoning_effort="low", messages=messages,
+                    )
+                except TypeError:
+                    result = client.chat.completions_v2(model="sarvam-105b", max_tokens=2200, messages=messages)
+                except Exception as v2_exc:
+                    log.warning("completions_v2 failed (%s); trying chat.completions", type(v2_exc).__name__)
+            if result is None and hasattr(client.chat, "completions"):
+                result = client.chat.completions(model="sarvam-105b", max_tokens=2200, messages=messages)
+            report = ((result.choices[0].message.content if result else "") or "").strip()[:50000]
             if report:
                 note = "Note: Generated directly with Sarvam 105B because Managed Agents live web search was unavailable. Verify time-sensitive details against current sources."
                 ref.update({
@@ -84,29 +99,8 @@ def _fallback_research_report(uid, ref, topic, language, languages, sarvam_clien
                 })
                 log.warning("Research report used sarvam-105b fallback after Managed Agents error: %s", managed_error)
                 return True
-        except TypeError:
-            try:
-                client = sarvam_client(timeout=90, uid=None if force_platform else uid)
-                result = client.chat.completions_v2(
-                    model="sarvam-105b", max_tokens=2200,
-                    messages=[{"role": "system", "content": "You are a factual research analyst. Never fabricate sources or URLs."},
-                              {"role": "user", "content": prompt}],
-                )
-                report = (result.choices[0].message.content or "").strip()[:50000]
-                if report:
-                    note = "Note: Generated directly with Sarvam 105B because Managed Agents live web search was unavailable. Verify time-sensitive details against current sources."
-                    ref.update({
-                        "status": "needs_review",
-                        "report": f"{report}\n\n---\n*{note}*",
-                        "sources": [],
-                        "error": None,
-                        "finished": datetime.now(UTC),
-                    })
-                    return True
-            except Exception as inner_exc:
-                log.warning("Research fallback retry failed (%s)", type(inner_exc).__name__)
         except Exception as exc:
-            log.warning("Research fallback failed (%s)", type(exc).__name__)
+            log.warning("Research fallback failed (force_platform=%s, %s)", force_platform, type(exc).__name__)
     return False
 
 
@@ -114,9 +108,9 @@ def start_report(uid, ref, topic, language, languages, schedule_id=None, key_res
     ref.set({"topic": topic, "language": language, "status": "starting", "created": datetime.now(UTC),
              "schedule_id": schedule_id})
     try:
-        aid = agent_id()
-        session = managed_request("POST", "/v1/conversations", {
-            "agentId": aid, "endUserId": uid, "title": "TaskPilot research report"}, uid=uid, key_resolver=key_resolver)
+        aid, session = start_managed_conversation(
+            "TaskPilot research report", uid=uid, key_resolver=key_resolver,
+        )
         session_id = session.get("id")
         if not session_id:
             raise ValueError("Missing session ID")
@@ -131,59 +125,69 @@ def start_report(uid, ref, topic, language, languages, schedule_id=None, key_res
         response = managed_request("POST", "/v1/responses", {
             "id": session_id, "agentId": aid, "stream": False,
             "message": {"id": str(uuid.uuid4()), "role": "user", "parts": [{"type": "text", "text": prompt}]},
-        }, uid=uid, key_resolver=key_resolver)
+        }, uid=uid, key_resolver=key_resolver, prefer_platform=True)
         response_id = response.get("responseId") or response.get("response_id")
         if not response_id:
             raise ValueError("Missing response ID")
-        ref.update({"status": "running", "session_id": session_id, "response_id": response_id})
+        ref.update({"status": "running", "session_id": session_id, "response_id": response_id, "agent_id": aid})
         return "running"
     except HTTPException as exc:
         if _fallback_research_report(uid, ref, topic, language, languages, sarvam_client, str(exc.detail)):
             return "needs_review"
-        ref.update({"status": "failed", "error": str(exc.detail)})
-        raise
+        detail = str(exc.detail)
+        if "404" in detail or "not found" in detail.lower():
+            detail = f"{detail} Run backend/provision_work_agent.py and update SARVAM_MANAGED_AGENT_ID on the backend."
+        ref.update({"status": "failed", "error": detail})
+        raise HTTPException(exc.status_code, detail) from None
     except Exception as exc:
         log.warning("Research start failed (%s)", type(exc).__name__)
         if _fallback_research_report(uid, ref, topic, language, languages, sarvam_client, type(exc).__name__):
             return "needs_review"
-        ref.update({"status": "failed", "error": f"Could not start research ({type(exc).__name__}). Check the Managed Agent configuration and access."})
-        raise HTTPException(502, f"Could not start research ({type(exc).__name__}). Check the Managed Agent configuration and access.") from None
+        ref.update({"status": "failed", "error": f"Could not start research ({type(exc).__name__}). Check SARVAM_MANAGED_AGENT_ID or run backend/provision_work_agent.py."})
+        raise HTTPException(502, f"Could not start research ({type(exc).__name__}). Check SARVAM_MANAGED_AGENT_ID or run backend/provision_work_agent.py.") from None
 
 
-def poll_report(ref, uid=None, key_resolver=None):
-    row = ref.get().to_dict() or {}
+def poll_report(ref, uid=None, key_resolver=None, row=None):
+    row = row if row is not None else (ref.get().to_dict() or {})
     if row.get("status") != "running":
-        return
+        return row
     session_id, response_id = row.get("session_id"), row.get("response_id")
     if not session_id or not response_id:
-        return
+        return row
     path = f"/v1/conversations/{session_id}/responses/{response_id}"
     try:
         status = managed_request("GET", path + "/status", uid=uid, key_resolver=key_resolver)
         state = status.get("status") if isinstance(status, dict) else None
         if state == "in_progress":
-            return
+            return row
         if state != "completed":
-            ref.update({"status": "failed", "error": "Sarvam research stopped or needs additional approval.", "finished": datetime.now(UTC)})
-            return
+            patch = {"status": "failed", "error": "Sarvam research stopped or needs additional approval.", "finished": datetime.now(UTC)}
+            ref.update(patch)
+            return {**row, **patch}
         result = managed_request("GET", path, uid=uid, key_resolver=key_resolver)
         parts = [part.get("text", "") for message in result.get("output", []) if isinstance(message, dict)
                  for part in message.get("parts", []) if isinstance(part, dict) and part.get("type") == "text"]
         report = "\n".join(str(p) for p in parts).strip()[:50000]
         sources = sources_from(result.get("outputCitations") or result.get("output_citations") or [])
         if not report:
-            ref.update({"status": "failed", "error": "Sarvam returned an empty report.", "finished": datetime.now(UTC)})
-            return
-        ref.update({"status": "completed" if sources else "needs_review", "report": report,
-                    "sources": sources, "finished": datetime.now(UTC)})
+            patch = {"status": "failed", "error": "Sarvam returned an empty report.", "finished": datetime.now(UTC)}
+            ref.update(patch)
+            return {**row, **patch}
+        patch = {"status": "completed" if sources else "needs_review", "report": report,
+                 "sources": sources, "finished": datetime.now(UTC)}
+        ref.update(patch)
+        return {**row, **patch}
     except Exception as exc:
         # A transient provider error can be retried on the next scheduler tick.
         log.warning("Research status check failed (%s)", type(exc).__name__)
         if isinstance(row.get("created"), datetime) and datetime.now(UTC) - row["created"] > timedelta(hours=2):
-            ref.update({"status": "failed", "error": "Research status could not be retrieved within two hours."})
+            patch = {"status": "failed", "error": "Research status could not be retrieved within two hours."}
+            ref.update(patch)
+            return {**row, **patch}
+        return row
 
 
-def research_tick(uid, user_ref, languages, key_resolver=None):
+def research_tick(uid, user_ref, languages, key_resolver=None, sarvam_client=None):
     root = user_ref(uid)
     for doc in root.collection("research_reports").where("status", "==", "running").limit(50).stream():
         poll_report(doc.reference, uid=uid, key_resolver=key_resolver)
@@ -206,7 +210,7 @@ def research_tick(uid, user_ref, languages, key_resolver=None):
                     continue
                 raise
             try:
-                start_report(uid, run, row["topic"], row["language"], languages, doc.id, key_resolver=key_resolver)
+                start_report(uid, run, row["topic"], row["language"], languages, doc.id, key_resolver=key_resolver, sarvam_client=sarvam_client)
             finally:
                 doc.reference.update({"last_run": due.isoformat()})
         except Exception as exc:
@@ -230,12 +234,19 @@ def create_research_router(signed_in_user, user_ref, languages, key_resolver=Non
     @router.get("/reports")
     def list_reports(uid=Depends(signed_in_user)):
         docs = list(user_ref(uid).collection("research_reports").order_by("created", direction="DESCENDING").limit(50).stream())
-        out = []
-        for doc in docs:
-            poll_report(doc.reference, uid=uid, key_resolver=key_resolver)
-            row = doc.reference.get().to_dict() or {}
-            out.append({"id": doc.id, **{k: row.get(k) for k in ("topic", "language", "status", "created", "finished", "report", "sources", "error")}})
-        return out
+        rows = [(doc.id, doc.reference, doc.to_dict() or {}) for doc in docs]
+        running_indices = [i for i, (_, _, row) in enumerate(rows) if row.get("status") == "running"]
+        if running_indices:
+            with ThreadPoolExecutor(max_workers=min(5, len(running_indices))) as pool:
+                futures = {
+                    i: pool.submit(poll_report, rows[i][1], uid, key_resolver, rows[i][2])
+                    for i in running_indices
+                }
+                for i, future in futures.items():
+                    doc_id, ref, _ = rows[i]
+                    rows[i] = (doc_id, ref, future.result())
+        fields = ("topic", "language", "status", "created", "finished", "report", "sources", "error")
+        return [{"id": doc_id, **{k: row.get(k) for k in fields}} for doc_id, _, row in rows]
 
     @router.post("/schedules")
     def add_schedule(data: ResearchSchedule, uid=Depends(signed_in_user)):

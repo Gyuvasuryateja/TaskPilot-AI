@@ -100,11 +100,24 @@ export async function publicRequest<T>(path: string, body?: unknown, method?: st
   return result as T
 }
 
+const inFlightGets = new Map<string, Promise<unknown>>()
+
 export async function request<T>(path: string, body?: unknown, method?: string, timeoutMs = 120000): Promise<T> {
+  const verb = (method || (body ? 'POST' : 'GET')).toUpperCase()
+  const isDedupable = verb === 'GET' && !body && !useClientFirestore
+  const dedupeKey = isDedupable ? `${guestModeEnabled ? `g:${guestId}` : `u:${auth?.currentUser?.uid || localSessionToken}`}:${path}` : ''
+  if (dedupeKey) {
+    const existing = inFlightGets.get(dedupeKey)
+    if (existing) return existing as Promise<T>
+  }
   const track = guestModeEnabled && path !== '/api/guest-usage'
   if (track) pendingWork++
-  try { return await requestImpl<T>(path, body, method, timeoutMs) }
-  finally { if (track) pendingWork-- }
+  const promise = requestImpl<T>(path, body, method, timeoutMs).finally(() => {
+    if (track) pendingWork--
+    if (dedupeKey) inFlightGets.delete(dedupeKey)
+  })
+  if (dedupeKey) inFlightGets.set(dedupeKey, promise)
+  return promise
 }
 
 async function requestImpl<T>(path: string, body?: unknown, method?: string, timeoutMs = 120000): Promise<T> {
@@ -154,7 +167,7 @@ async function requestImpl<T>(path: string, body?: unknown, method?: string, tim
         ? 'The backend took too long to respond. Please try again shortly.'
         : 'The response timed out. Check your workspace before submitting again.')
       if (error instanceof TypeError) {
-        if (attempt + 1 < attempts) { await wait(1200); continue }
+        if (attempt + 1 < attempts) { await wait(400); continue }
         throw new Error('Cannot reach TaskPilot’s backend. Check your connection and try again shortly.')
       }
       throw error

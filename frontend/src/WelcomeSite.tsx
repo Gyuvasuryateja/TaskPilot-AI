@@ -35,7 +35,7 @@ function HeroGraphic({ src, alt }: { src: string; alt: string }) {
   if (failed) return <div className="media-fallback" role="img" aria-label={alt}><ClipboardCheck size={42} /></div>
   return <img src={src} alt={alt} referrerPolicy="no-referrer" onError={() => setFailed(true)} />
 }
-export function WelcomeSite({ onOpen, onSignIn, theme, onToggleTheme }: { onOpen: (page: WelcomePageTarget) => void; onSignIn: (page: WelcomePageTarget) => void; theme: 'light' | 'dark'; onToggleTheme: () => void }) {
+export function WelcomeSite({ onOpen, onSignIn, onNavigateLegal, theme, onToggleTheme }: { onOpen: (page: WelcomePageTarget) => void; onSignIn: (page: WelcomePageTarget) => void; onNavigateLegal?: (path: '/privacy' | '/terms') => void; theme: 'light' | 'dark'; onToggleTheme: () => void }) {
   const [menuOpen, setMenuOpen] = useState(false)
   const [preview, setPreview] = useState<PreviewKey>('voice')
   useScrollReveals('.site-shell')
@@ -172,10 +172,12 @@ export function WelcomeSite({ onOpen, onSignIn, theme, onToggleTheme }: { onOpen
           </ul></div>
           <div className="site-footer-col"><h4>Guide</h4><ul>
             <li><a href="#features">Features</a></li><li><a href="#use-cases">Use cases</a></li><li><a href="#how-to-use">How to use</a></li><li><a href="#faq">FAQ</a></li>
+            <li><a href="/privacy" onClick={e => { if (!onNavigateLegal || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return; e.preventDefault(); onNavigateLegal('/privacy') }}>Privacy Policy</a></li>
+            <li><a href="/terms" onClick={e => { if (!onNavigateLegal || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return; e.preventDefault(); onNavigateLegal('/terms') }}>Terms of Service</a></li>
             <li><button onClick={() => window.scrollTo({ top: 0, behavior: 'smooth' })}><ArrowUp size={13} /> Back to top</button></li>
           </ul></div>
         </div>
-        <div className="site-footer-bottom"><span>© {new Date().getFullYear()} TaskPilot AI · Personal multilingual execution workspace</span><span>English + 10 Indian languages</span></div>
+        <div className="site-footer-bottom"><span>© {new Date().getFullYear()} TaskPilot AI · <a href="/privacy" onClick={e => { if (!onNavigateLegal || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return; e.preventDefault(); onNavigateLegal('/privacy') }}>Privacy</a> · <a href="/terms" onClick={e => { if (!onNavigateLegal || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return; e.preventDefault(); onNavigateLegal('/terms') }}>Terms</a></span><span>English + 10 Indian languages</span></div>
       </div></footer>
     </div>
   )

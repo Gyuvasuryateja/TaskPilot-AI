@@ -49,15 +49,23 @@ export function CoworkCommandCenter({ timezone, language }: { timezone: string; 
   const [scheduleDays, setScheduleDays] = useState<number[]>([0, 1, 2, 3, 4])
   const delegationCalls = useRef(new Set<string>())
 
+  const refreshRuns = useCallback(async () => {
+    const [r, a] = await Promise.all([request<Run[]>('/work/runs'), request<Stats>('/work/analytics')])
+    setRuns(r); setStats(a); setRunsLoaded(true)
+  }, [])
+  const refreshSkills = useCallback(async () => { setSkills(await request<Skill[]>('/work/skills')) }, [])
+  const refreshKnowledge = useCallback(async () => { setKnowledge(await request<Knowledge[]>('/work/knowledge')) }, [])
+  const refreshSchedules = useCallback(async () => { setSchedules(await request<Schedule[]>('/work/schedules')) }, [])
+
   const refresh = useCallback(async () => {
     try {
-      const [r, s, k, m, a] = await Promise.all([
+      const [r, s, k, m, a, sch] = await Promise.all([
         request<Run[]>('/work/runs'), request<Skill[]>('/work/skills'), request<Knowledge[]>('/work/knowledge'),
         request<{ body: string }>('/work/memory'), request<Stats>('/work/analytics'),
+        request<Schedule[]>('/work/schedules').catch(() => [] as Schedule[]),
       ])
-      setRuns(r); setSkills(s); setKnowledge(k); setMemory(m.body); setStats(a)
+      setRuns(r); setSkills(s); setKnowledge(k); setMemory(m.body); setStats(a); setSchedules(sch)
       setRunsLoaded(true); setLoadError('')
-      try { setSchedules(await request<Schedule[]>('/work/schedules')) } catch { /* Scheduling may be disabled in older backend deployment. */ }
     } catch (e) {
       const msg = e instanceof Error ? e.message : 'Unable to load execution history.'
       setLoadError(msg)
@@ -91,23 +99,23 @@ export function CoworkCommandCenter({ timezone, language }: { timezone: string; 
         if (event.type === 'taskpilot.error') failure = String(event.message || 'Planning failed.')
       })
       if (failure) throw new Error(failure)
-      setActiveRunId(''); await refresh()
+      setActiveRunId(''); await refreshRuns()
     } catch (e) {
       setLive('')
       setError((e as Error).message)
-      await refresh().catch(() => undefined)
+      await refreshRuns().catch(() => undefined)
     }
     finally { setActiveRunId(''); setBusy(false) }
   }
   async function control(run: Run, action: string) {
     setError('')
-    try { await request(`/work/runs/${run.id}/control`, { action }); await refresh() }
+    try { await request(`/work/runs/${run.id}/control`, { action }); await refreshRuns() }
     catch (e) { setError((e as Error).message) }
   }
   async function approve(run: Run) {
     setError(''); setBusy(true)
-    try { await request(`/work/runs/${run.id}/execute`, { timezone, response_language: language }); await refresh() }
-    catch (e) { setError((e as Error).message); await refresh().catch(() => undefined) }
+    try { await request(`/work/runs/${run.id}/execute`, { timezone, response_language: language }); await refreshRuns() }
+    catch (e) { setError((e as Error).message); await refreshRuns().catch(() => undefined) }
     finally { setBusy(false) }
   }
   async function createConnector() {
@@ -117,12 +125,12 @@ export function CoworkCommandCenter({ timezone, language }: { timezone: string; 
   }
   async function saveSkill(e: React.FormEvent) {
     e.preventDefault(); setError('')
-    try { await request('/work/skills', { name: skillName, trigger: skillTrigger, instructions: skillInstructions }); setSkillName(''); setSkillTrigger(''); setSkillInstructions(''); await refresh() }
+    try { await request('/work/skills', { name: skillName, trigger: skillTrigger, instructions: skillInstructions }); setSkillName(''); setSkillTrigger(''); setSkillInstructions(''); await refreshSkills() }
     catch (e) { setError((e as Error).message) }
   }
   async function saveKnowledge(e: React.FormEvent) {
     e.preventDefault(); setError(''); setBusy(true)
-    try { await request('/work/knowledge', { title: knowledgeTitle, body: knowledgeBody, source: 'user note' }); setKnowledgeTitle(''); setKnowledgeBody(''); await refresh() }
+    try { await request('/work/knowledge', { title: knowledgeTitle, body: knowledgeBody, source: 'user note' }); setKnowledgeTitle(''); setKnowledgeBody(''); await refreshKnowledge() }
     catch (e) { setError((e as Error).message) }
     finally { setBusy(false) }
   }
@@ -133,15 +141,21 @@ export function CoworkCommandCenter({ timezone, language }: { timezone: string; 
   }
   async function saveSchedule(e: React.FormEvent) {
     e.preventDefault(); setError('')
-    try { await request('/work/schedules', { name: scheduleName, goal: scheduleGoal, time: scheduleTime, weekdays: scheduleDays, timezone, enabled: true }); setScheduleName(''); setScheduleGoal(''); await refresh() }
+    try { await request('/work/schedules', { name: scheduleName, goal: scheduleGoal, time: scheduleTime, weekdays: scheduleDays, timezone, enabled: true }); setScheduleName(''); setScheduleGoal(''); await refreshSchedules() }
     catch (e) { setError((e as Error).message) }
   }
   async function remove(path: string) {
-    try { await request(path, undefined, 'DELETE'); await refresh() } catch (e) { setError((e as Error).message) }
+    try {
+      await request(path, undefined, 'DELETE')
+      if (path.startsWith('/work/skills/')) await refreshSkills()
+      else if (path.startsWith('/work/knowledge/')) await refreshKnowledge()
+      else if (path.startsWith('/work/schedules/')) await refreshSchedules()
+      else await refresh()
+    } catch (e) { setError((e as Error).message) }
   }
   async function setScheduleEnabled(item: Schedule) {
     setError('')
-    try { await request(`/work/schedules/${item.id}?enabled=${!item.enabled}`, undefined, 'PATCH'); await refresh() }
+    try { await request(`/work/schedules/${item.id}?enabled=${!item.enabled}`, undefined, 'PATCH'); await refreshSchedules() }
     catch (e) { setError((e as Error).message) }
   }
   function download(run: Run) {

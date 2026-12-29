@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { createPortal } from 'react-dom'
 import { onAuthStateChanged, signOut, type User } from 'firebase/auth'
@@ -12,24 +12,29 @@ import './dashboard-refinement.css'
 import './welcome-guide.css'
 import './effects.css'
 import './welcome-site.css'
-import { BookAssistant } from './BookAssistant'
-import { WebsiteAssistant } from './WebsiteAssistant'
-import { DubbingAssistant } from './DubbingAssistant'
 import { FloatingBot } from './FloatingBot'
 import { VoiceAgentControl } from './VoiceAgentControl'
-import { CoworkCommandCenter } from './CoworkCommandCenter'
-import { DigitalTwin } from './DigitalTwin'
-import { Settings } from './Settings'
-import { ResearchReports } from './ResearchReports'
-import { MailIntelligence } from './MailIntelligence'
-import { AnalyticsChartsGrid, OverviewActivityChart } from './DashboardCharts'
 import { getCachedTaskTranslation, getTaskStrings, needsTaskTranslation, translateTaskStrings } from './taskTranslations'
 import { formatScheduledLabel, parseVoiceScheduleCommand } from './voiceScheduleParser'
 import './research.css'
 import './mobile.css'
 import './saas-theme.css'
 import { WelcomeSite } from './WelcomeSite'
+import { LegalPage } from './LegalPages'
 import { AmbientGlow, ConfettiLayer, CountUp, fireConfetti, handleSpotlightMove } from './Effects'
+
+const BookAssistant = lazy(() => import('./BookAssistant').then(m => ({ default: m.BookAssistant })))
+const WebsiteAssistant = lazy(() => import('./WebsiteAssistant').then(m => ({ default: m.WebsiteAssistant })))
+const DubbingAssistant = lazy(() => import('./DubbingAssistant').then(m => ({ default: m.DubbingAssistant })))
+const CoworkCommandCenter = lazy(() => import('./CoworkCommandCenter').then(m => ({ default: m.CoworkCommandCenter })))
+const DigitalTwin = lazy(() => import('./DigitalTwin').then(m => ({ default: m.DigitalTwin })))
+const Settings = lazy(() => import('./Settings').then(m => ({ default: m.Settings })))
+const ResearchReports = lazy(() => import('./ResearchReports').then(m => ({ default: m.ResearchReports })))
+const MailIntelligence = lazy(() => import('./MailIntelligence').then(m => ({ default: m.MailIntelligence })))
+const OverviewActivityChart = lazy(() => import('./DashboardCharts').then(m => ({ default: m.OverviewActivityChart })))
+const AnalyticsChartsGrid = lazy(() => import('./DashboardCharts').then(m => ({ default: m.AnalyticsChartsGrid })))
+
+const PageFallback = () => <div className="tp-skeleton-stack" aria-busy="true" aria-label="Loading view"><div className="tp-skeleton is-tall" /><div className="tp-skeleton is-tall" /></div>
 
 type Page = 'Research reports' | 'Overview' | 'Tasks' | 'Mail Intelligence' | 'Analytics' | 'Settings' | 'Digital Twin' | 'AI agent' | 'Voice assistant' | 'Book Assistant' | 'Website Assistant' | 'Study media'
 const languages = [
@@ -196,6 +201,19 @@ function App() {
     } catch { /* Use the document default when storage is unavailable. */ }
     return document.documentElement.getAttribute('data-theme') === 'light' ? 'light' : 'dark'
   })
+  const [pathname, setPathname] = useState<string>(() => window.location.pathname)
+  const navigatePath = useCallback((nextPath: '/' | '/privacy' | '/terms') => {
+    if (window.location.pathname !== nextPath) {
+      window.history.pushState({}, '', nextPath)
+    }
+    setPathname(nextPath)
+    window.scrollTo({ top: 0, behavior: 'auto' })
+  }, [])
+  useEffect(() => {
+    const onPopState = () => setPathname(window.location.pathname)
+    window.addEventListener('popstate', onPopState)
+    return () => window.removeEventListener('popstate', onPopState)
+  }, [])
   const toggleTheme = useCallback(() => setTheme(current => current === 'light' ? 'dark' : 'light'), [])
   useEffect(() => {
     if (!auth) { setLoading(false); return }
@@ -237,16 +255,20 @@ function App() {
     if (meta) meta.setAttribute('content', theme === 'dark' ? '#0B0E14' : '#F7F8FA')
     try { localStorage.setItem('taskpilot-theme', theme) } catch { /* Theme still applies for this session. */ }
   }, [theme])
+  const normalizedPath = pathname.replace(/\/+$/, '') || '/'
   let screen: React.ReactNode
   const identity: WorkspaceIdentity | null = mode === 'guest' && guestId
     ? { uid: 'guest_' + guestId, displayName: 'Guest', email: null, kind: 'guest' }
     : user
       ? { uid: user.uid, displayName: user.displayName, email: user.email, firebaseUser: user }
       : null
-  if (loading) screen = <div className="auth-screen">Loading workspace…</div>
+  if (normalizedPath === '/privacy' || normalizedPath === '/terms') {
+    screen = <LegalPage kind={normalizedPath === '/privacy' ? 'privacy' : 'terms'} onNavigate={navigatePath} theme={theme} onToggleTheme={toggleTheme} />
+  }
+  else if (loading) screen = <div className="auth-screen">Loading workspace…</div>
   else if (view === 'workspace' && identity) screen = <Workspace key={identity.uid} user={identity} mode={mode} guestId={guestId} initialPage={requestedPage} onToggleTheme={toggleTheme} theme={theme} onOpenAuth={() => openAuth(requestedPage)} onHome={() => setView('landing')} onSignOut={() => void signOutWorkspace()} onGuestReset={id => { setGuestIdState(id); setGuestWorkspace(id) }} />
   else if (view === 'auth') screen = <AuthScreen onBack={() => setView('landing')} onGuest={() => openGuest(requestedPage)} theme={theme} onToggleTheme={toggleTheme} />
-  else screen = <WelcomeSite onOpen={page => openGuest(page)} onSignIn={page => openAuth(page)} theme={theme} onToggleTheme={toggleTheme} />
+  else screen = <WelcomeSite onOpen={page => openGuest(page)} onSignIn={page => openAuth(page)} onNavigateLegal={path => navigatePath(path)} theme={theme} onToggleTheme={toggleTheme} />
   return <><AmbientGlow /><ConfettiLayer />{screen}</>
 }
 function SessionUsageTracker({ actorKey, mode, onPause, onTick }: { actorKey: string; mode: 'guest' | 'user'; onPause: () => void; onTick: (remaining: number) => void }) {
@@ -306,25 +328,30 @@ function SessionUsageTracker({ actorKey, mode, onPause, onTick }: { actorKey: st
       lastTick = now
       usedSeconds = Math.min(GUEST_TRIAL_LIMIT_SECONDS, usedSeconds + delta)
       pendingSync += delta
-      saveLocal()
       const remaining = Math.max(0, Math.ceil(GUEST_TRIAL_LIMIT_SECONDS - usedSeconds))
       onTick(remaining)
       if (usedSeconds >= GUEST_TRIAL_LIMIT_SECONDS) {
+        saveLocal()
         void syncServer(pendingSync)
         pendingSync = 0
         stopNow()
         return
       }
       if (pendingSync >= 5) {
+        saveLocal()
         const batch = Math.min(5, pendingSync)
         pendingSync -= batch
         void syncServer(batch)
       }
     }, 1000)
-    const onVisibility = () => { lastTick = performance.now() }
+    const onVisibility = () => {
+      if (document.visibilityState === 'hidden') saveLocal()
+      lastTick = performance.now()
+    }
     document.addEventListener('visibilitychange', onVisibility)
     return () => {
       stopped = true
+      saveLocal()
       clearInterval(tickTimer)
       document.removeEventListener('visibilitychange', onVisibility)
     }
@@ -492,19 +519,30 @@ function Workspace({ user, mode, guestId, initialPage, theme, onToggleTheme, onO
   useEffect(() => { if (!notice) return; const id = setTimeout(() => setNotice(''), 6000); return () => clearTimeout(id) }, [notice])
   async function toggleTask(t: Task, event?: React.MouseEvent<HTMLButtonElement>) {
     const rect = event?.currentTarget.getBoundingClientRect()
-    try {
-      await request('/tasks/' + t.id, { status: t.status === 'pending' ? 'completed' : 'pending' }, 'PATCH')
-      if (t.status === 'pending' && rect) {
-        fireConfetti(rect.left + rect.width / 2, rect.top + rect.height / 2)
-      }
-      await refresh()
+    const nextStatus: Task['status'] = t.status === 'pending' ? 'completed' : 'pending'
+    const nextCompleted = nextStatus === 'completed' ? new Date().toISOString() : null
+    const prevTasks = tasks
+    setTasks(current => current.map(item => item.id === t.id ? { ...item, status: nextStatus, completed: nextCompleted } : item))
+    if (nextStatus === 'completed' && rect) {
+      fireConfetti(rect.left + rect.width / 2, rect.top + rect.height / 2)
     }
-    catch (e) { setError((e as Error).message) }
+    try {
+      await request('/tasks/' + t.id, { status: nextStatus }, 'PATCH')
+    }
+    catch (e) {
+      setTasks(prevTasks)
+      setError((e as Error).message)
+    }
   }
   async function step(t: Task, index: number) {
     const done = t.steps_done.includes(index) ? t.steps_done.filter(i => i !== index) : [...t.steps_done, index]
-    try { await request('/tasks/' + t.id, { steps_done: done }, 'PATCH'); await refresh() }
-    catch (e) { setError((e as Error).message) }
+    const prevTasks = tasks
+    setTasks(current => current.map(item => item.id === t.id ? { ...item, steps_done: done } : item))
+    try { await request('/tasks/' + t.id, { steps_done: done }, 'PATCH') }
+    catch (e) {
+      setTasks(prevTasks)
+      setError((e as Error).message)
+    }
   }
   async function send(text = agentText) {
     if (!text.trim() || busy) return
@@ -514,6 +552,7 @@ function Workspace({ user, mode, guestId, initialPage, theme, onToggleTheme, onO
     let streamedLanguage: string | undefined
     let streamError = ''
     let completed = false
+    let hadActions = false
     const updateStreamingReply = (value: string, language?: string) => {
       setConversation(c => {
         const last = c[c.length - 1]
@@ -534,6 +573,7 @@ function Workspace({ user, mode, guestId, initialPage, theme, onToggleTheme, onO
         if (event.type === 'done') {
           streamedReply = String(event.reply || streamedReply || 'Task actions completed.')
           streamedLanguage = typeof event.language === 'string' ? event.language : undefined
+          if (Array.isArray(event.actions) && event.actions.length > 0) hadActions = true
           updateStreamingReply(streamedReply, streamedLanguage)
           completed = true
         }
@@ -541,11 +581,10 @@ function Workspace({ user, mode, guestId, initialPage, theme, onToggleTheme, onO
       })
       if (streamError) throw new Error(streamError)
       if (!completed) throw new Error('The response stream ended before TaskPilot completed the reply.')
-      await refresh()
+      if (hadActions) await refresh()
     } catch (e) {
       setError((e as Error).message)
       setAgentText(current => current || text)
-      await refresh()
     }
     finally { setBusy(false) }
   }
@@ -910,7 +949,7 @@ function Workspace({ user, mode, guestId, initialPage, theme, onToggleTheme, onO
             <div><div className="eyebrow">ACTIVITY TREND</div><h2>Weekly execution &amp; focus</h2></div>
             <button className="text-btn" onClick={() => setPage('Analytics')}>Full analytics <ArrowRight size={15} /></button>
           </div>
-          <OverviewActivityChart tasks={tasks} logs={logs} />
+          <Suspense fallback={<PageFallback />}><OverviewActivityChart tasks={tasks} logs={logs} /></Suspense>
         </section>
         <div className="lower-grid"><section className="panel"><div className="panel-head"><div><div className="eyebrow">WORK QUEUE</div><h2>Upcoming tasks</h2></div><button className="text-btn" onClick={() => setPage('Tasks')}>View all <ArrowRight size={15} /></button></div>{taskList(sorted.slice(0, 5))}</section>
           <section className="panel"><div className="panel-head"><div><div className="eyebrow">TODAY</div><h2>Schedule</h2></div><CalendarDays size={20} /></div>
@@ -966,9 +1005,9 @@ function Workspace({ user, mode, guestId, initialPage, theme, onToggleTheme, onO
             ? <div className="empty"><strong>{taskStrings.noMatch}</strong><button className="text-btn" onClick={() => { setQuery(''); setStatusFilter('all'); setPriorityFilter('all') }}>{taskStrings.clearFilters}</button></div>
             : taskList([], true)}
         </section></>}
-      {page === 'Website Assistant' && <WebsiteAssistant language={lang} speak={speak} speaking={speaking} stopSpeaking={stopSpeaking} />}
-      {page === 'Book Assistant' && <BookAssistant language={lang} speak={speak} speaking={speaking} stopSpeaking={stopSpeaking} />}
-      {page === 'Study media' && <DubbingAssistant />}
+      {page === 'Website Assistant' && <Suspense fallback={<PageFallback />}><WebsiteAssistant language={lang} speak={speak} speaking={speaking} stopSpeaking={stopSpeaking} /></Suspense>}
+      {page === 'Book Assistant' && <Suspense fallback={<PageFallback />}><BookAssistant language={lang} speak={speak} speaking={speaking} stopSpeaking={stopSpeaking} /></Suspense>}
+      {page === 'Study media' && <Suspense fallback={<PageFallback />}><DubbingAssistant /></Suspense>}
       {page === 'Voice assistant' && <><div className="heading"><div><div className="eyebrow">LIVE VOICE WORKSPACE</div><h1>Voice assistant</h1><p>Speak naturally with TaskPilot in a live voice session.</p></div></div>
         <section className="panel voice-assistant-page"><div className="eyebrow">VOICE CONTROLS</div><h2>Talk through your next step.</h2>
           <p>Open the TaskPilot Bot, choose Voice, and start a session when you are ready. The microphone is active only during that session.</p>
@@ -976,7 +1015,7 @@ function Workspace({ user, mode, guestId, initialPage, theme, onToggleTheme, onO
         </section>
       </>}
       {page === 'AI agent' && <><div className="heading"><div><div className="eyebrow">SARVAM TOKEN FACTORY · COWORK TEAM</div><h1>AI execution agent</h1><p>Plan outcomes with specialist teammates, review the work, then approve task creation.</p></div></div>
-        <CoworkCommandCenter timezone={zone} language={responseLanguage} />
+        <Suspense fallback={<PageFallback />}><CoworkCommandCenter timezone={zone} language={responseLanguage} /></Suspense>
         <details className="panel product-tools">
           <summary>Language and document tools</summary>
           <div className="agent-tool-grid">
@@ -1022,10 +1061,10 @@ function Workspace({ user, mode, guestId, initialPage, theme, onToggleTheme, onO
             <button className="primary" disabled={busy || !agentText.trim()}><Send size={17} /> Send</button></form>
           {recording && <p className="muted">Recording… tap the microphone to stop (up to 30 seconds).</p>}
         </section></>}
-      {page === 'Digital Twin' && <DigitalTwin timezone={zone} onCreateTask={() => setModal(true)} />}
-      {page === 'Settings' && <Settings account={user} onSignIn={onOpenAuth} />}
-      {page === 'Research reports' && <ResearchReports timezone={zone} language={lang} guest={mode === 'guest'} onSignIn={onOpenAuth} />}
-      {page === 'Mail Intelligence' && <MailIntelligence accessMode={mode} userEmail={user.email} onOpenAuth={onOpenAuth} onTaskCreated={refresh} />}
+      {page === 'Digital Twin' && <Suspense fallback={<PageFallback />}><DigitalTwin timezone={zone} onCreateTask={() => setModal(true)} /></Suspense>}
+      {page === 'Settings' && <Suspense fallback={<PageFallback />}><Settings account={user} onSignIn={onOpenAuth} /></Suspense>}
+      {page === 'Research reports' && <Suspense fallback={<PageFallback />}><ResearchReports timezone={zone} language={lang} guest={mode === 'guest'} onSignIn={onOpenAuth} /></Suspense>}
+      {page === 'Mail Intelligence' && <Suspense fallback={<PageFallback />}><MailIntelligence accessMode={mode} userEmail={user.email} onOpenAuth={onOpenAuth} onTaskCreated={refresh} /></Suspense>}
       {page === 'Analytics' && <Analytics tasks={tasks} logs={logs} streak={streak} tasksLoaded={tasksLoaded} logsLoaded={logsLoaded} tasksError={tasksError} logsError={logsError} onRetry={() => { setError(''); void refresh() }} />}
       </div>
     </div></main>
@@ -1116,7 +1155,7 @@ function Analytics({ tasks, logs, streak, tasksLoaded, logsLoaded, tasksError, l
       { icon: CheckCircle2, name: 'Completed', value: tasksLoaded ? complete : '—', color: 'violet' }, { icon: Flame, name: 'Current streak', value: tasksLoaded ? streak + ' days' : '—', color: 'amber' },
       { icon: Timer, name: 'Focus minutes', value: logsLoaded ? Math.round(logs.reduce((s, l) => s + l.seconds, 0) / 60) : '—', color: 'blue' }].map(({ icon: Icon, name, value, color }) =>
       <div className="stat" key={name}><div className={'stat-icon ' + color}><Icon size={19} /></div><span>{name}</span><strong>{value}</strong></div>)}</div>
-    <AnalyticsChartsGrid tasks={tasks} logs={logs} />
+    <Suspense fallback={<PageFallback />}><AnalyticsChartsGrid tasks={tasks} logs={logs} /></Suspense>
     <section className="panel analytics-note"><div className="eyebrow">SCHEDULING</div><h2>Missed focus slots</h2>
       <p>{tasks.reduce((n, t) => n + (t.reschedules || 0), 0)} automatically rescheduled slots. A slot is counted when it remains pending 25 minutes after its start.</p>
     </section></>

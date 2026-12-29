@@ -6,6 +6,7 @@ import os
 import re
 import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from typing import Literal
 from urllib.request import Request, urlopen
@@ -14,7 +15,13 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
 from urllib.error import HTTPError
-from work_agents import MANAGED_BASE, _safe_http_detail, managed_key, managed_request, platform_managed_key
+from work_agents import (
+    MANAGED_BASE,
+    _safe_http_detail,
+    managed_keys_to_try,
+    resolve_managed_agent_id,
+    start_managed_conversation,
+)
 
 log = logging.getLogger("taskpilot.digital_twin")
 UTC = timezone.utc
@@ -79,78 +86,98 @@ def _embeddings(texts, key):
 
 
 def _managed_analysis(uid, user_ref, prompt, user_sarvam_key):
-    key = managed_key(uid=uid, key_resolver=user_sarvam_key)
-    agent_id = os.getenv("SARVAM_MANAGED_AGENT_ID", "")
-    if not re.fullmatch(r"[A-Za-z0-9_-]{8,100}", agent_id):
-        raise HTTPException(503, "Set SARVAM_MANAGED_AGENT_ID on the backend to enable Digital Twin specialist analysis.")
-
+    keys_to_try = managed_keys_to_try(uid=uid, key_resolver=user_sarvam_key, prefer_platform=True)
     session_ref = user_ref(uid).collection("agent_sessions").document("digital_twin")
     current = session_ref.get()
-    conversation_id = (current.to_dict() or {}).get("conversation_id") if current.exists else None
-    if not conversation_id:
-        created = managed_request("POST", "/v1/conversations", {
-            "agentId": agent_id, "endUserId": uid, "title": "TaskPilot Digital Twin",
-            "metadata": {"product": "TaskPilot Digital Twin"},
-        }, uid=uid, key_resolver=user_sarvam_key)
+    stored = current.to_dict() or {} if current.exists else {}
+    conversation_id = stored.get("conversation_id")
+    session_was_cached = bool(conversation_id)
+    if conversation_id:
+        agent_id = stored.get("agent_id") or resolve_managed_agent_id(uid=uid, key_resolver=user_sarvam_key)
+    else:
+        agent_id, created = start_managed_conversation(
+            "TaskPilot Digital Twin",
+            uid=uid,
+            key_resolver=user_sarvam_key,
+            metadata={"product": "TaskPilot Digital Twin"},
+        )
         conversation_id = created.get("id")
         if not conversation_id:
             raise HTTPException(502, "Sarvam Managed Agents did not create a Digital Twin session.")
         session_ref.set({"conversation_id": conversation_id, "agent_id": agent_id, "updated": datetime.now(UTC)}, merge=True)
 
-    primary_key = managed_key(uid=uid, key_resolver=user_sarvam_key)
-    fallback_key = platform_managed_key()
-    keys_to_try = [primary_key] + ([fallback_key] if fallback_key and fallback_key != primary_key else [])
-
-    message_id = str(uuid.uuid4())
-    body = {"id": conversation_id, "agentId": agent_id, "stream": True,
-            "message": {"id": message_id, "role": "user", "parts": [{"type": "text", "text": prompt}]}}
-    payload = json.dumps(body, ensure_ascii=False).encode()
     last_detail = ""
-    for index, key in enumerate(keys_to_try):
-        req = Request(MANAGED_BASE + "/v1/responses", data=payload, headers={
-            "Authorization": "Bearer " + key, "X-Panja-Origin": "managed_agents", "Accept": "text/event-stream",
-            "Content-Type": "application/json", "Idempotency-Key": message_id,
-        }, method="POST")
-        text_parts = []
-        specialists = set()
-        try:
-            with urlopen(req, timeout=240) as response:
-                for raw_line in response:
-                    line = raw_line.decode("utf-8", errors="replace").strip()
-                    if not line.startswith("data:"):
-                        continue
-                    raw = line[5:].strip()
-                    if not raw or raw == "[DONE]":
-                        continue
-                    try:
-                        event = json.loads(raw)
-                    except ValueError:
-                        continue
-                    kind = str(event.get("type", ""))
-                    if kind in {"text-delta", "text_delta"}:
-                        delta = event.get("delta") or event.get("text")
-                        if isinstance(delta, str) and delta:
-                            text_parts.append(delta)
-                    if kind == "tool-input-available" and event.get("toolName") == "delegate_task":
-                        details = event.get("input") if isinstance(event.get("input"), dict) else {}
-                        if details.get("agent"):
-                            specialists.add(str(details["agent"])[:80])
-            result = "".join(text_parts).strip()
-            if not result:
-                raise ValueError("Managed Agent returned no analysis text.")
-            session_ref.update({"updated": datetime.now(UTC)})
-            return result, sorted(specialists)
-        except HTTPError as error:
-            last_detail = _safe_http_detail(error)
-            log.warning("Digital Twin Managed Agents returned %s", last_detail)
-            if error.code in (401, 403) and index + 1 < len(keys_to_try):
-                continue
-            raise HTTPException(502, f"Sarvam Managed Agents returned {last_detail} during Digital Twin analysis.") from None
-        except HTTPException:
-            raise
-        except Exception as exc:
-            log.exception("Sarvam Managed Agent Digital Twin analysis failed (%s)", type(exc).__name__)
-            raise HTTPException(502, f"Sarvam Managed Agents could not complete the Digital Twin analysis ({type(exc).__name__}).") from None
+    allow_recreate = session_was_cached
+    attempts = 0
+    while attempts < 2:
+        attempts += 1
+        message_id = str(uuid.uuid4())
+        body = {"id": conversation_id, "agentId": agent_id, "stream": True,
+                "message": {"id": message_id, "role": "user", "parts": [{"type": "text", "text": prompt}]}}
+        payload = json.dumps(body, ensure_ascii=False).encode()
+        should_recreate = False
+        for index, key in enumerate(keys_to_try):
+            req = Request(MANAGED_BASE + "/v1/responses", data=payload, headers={
+                "Authorization": "Bearer " + key, "X-Panja-Origin": "managed_agents", "Accept": "text/event-stream",
+                "Content-Type": "application/json", "Idempotency-Key": message_id,
+            }, method="POST")
+            text_parts = []
+            specialists = set()
+            try:
+                with urlopen(req, timeout=240) as response:
+                    for raw_line in response:
+                        line = raw_line.decode("utf-8", errors="replace").strip()
+                        if not line.startswith("data:"):
+                            continue
+                        raw = line[5:].strip()
+                        if not raw or raw == "[DONE]":
+                            continue
+                        try:
+                            event = json.loads(raw)
+                        except ValueError:
+                            continue
+                        kind = str(event.get("type", ""))
+                        if kind in {"text-delta", "text_delta"}:
+                            delta = event.get("delta") or event.get("text")
+                            if isinstance(delta, str) and delta:
+                                text_parts.append(delta)
+                        if kind == "tool-input-available" and event.get("toolName") == "delegate_task":
+                            details = event.get("input") if isinstance(event.get("input"), dict) else {}
+                            if details.get("agent"):
+                                specialists.add(str(details["agent"])[:80])
+                result = "".join(text_parts).strip()
+                if not result:
+                    raise ValueError("Managed Agent returned no analysis text.")
+                session_ref.update({"updated": datetime.now(UTC)})
+                return result, sorted(specialists)
+            except HTTPError as error:
+                last_detail = _safe_http_detail(error)
+                log.warning("Digital Twin Managed Agents returned %s", last_detail)
+                if error.code in (401, 403, 404) and index + 1 < len(keys_to_try):
+                    continue
+                if error.code == 404 and allow_recreate:
+                    should_recreate = True
+                    break
+                raise HTTPException(502, f"Sarvam Managed Agents returned {last_detail} during Digital Twin analysis.") from None
+            except HTTPException:
+                raise
+            except Exception as exc:
+                log.exception("Sarvam Managed Agent Digital Twin analysis failed (%s)", type(exc).__name__)
+                raise HTTPException(502, f"Sarvam Managed Agents could not complete the Digital Twin analysis ({type(exc).__name__}).") from None
+        if should_recreate:
+            allow_recreate = False
+            agent_id, created = start_managed_conversation(
+                "TaskPilot Digital Twin",
+                uid=uid,
+                key_resolver=user_sarvam_key,
+                metadata={"product": "TaskPilot Digital Twin"},
+            )
+            conversation_id = created.get("id")
+            if not conversation_id:
+                raise HTTPException(502, "Sarvam Managed Agents did not create a Digital Twin session.")
+            session_ref.set({"conversation_id": conversation_id, "agent_id": agent_id, "updated": datetime.now(UTC)}, merge=True)
+            continue
+        break
     raise HTTPException(502, f"Sarvam Managed Agents could not complete the Digital Twin analysis ({last_detail or 'unknown error'}).")
 
 
@@ -158,27 +185,42 @@ def create_digital_twin_router(user_dep, user_ref, tasks_ref, sarvam_client, rec
     router = APIRouter()
 
     def snapshot(uid):
-        task_rows = []
-        for doc in tasks_ref(uid).limit(500).stream():
-            row = doc.to_dict() or {}
-            task_rows.append({
-                "id": doc.id, "title": str(row.get("title", ""))[:240],
-                "status": str(row.get("status", "pending")), "priority": str(row.get("priority", "medium")),
-                "due": _iso(row.get("due")), "scheduled": _iso(row.get("scheduled")),
-                "completed": _iso(row.get("completed")), "steps": row.get("steps", [])[:30] if isinstance(row.get("steps"), list) else [],
-                "steps_done": row.get("steps_done", [])[:30] if isinstance(row.get("steps_done"), list) else [],
-                "reschedules": int(row.get("reschedules", 0) or 0),
-            })
-        focus_rows = []
-        for doc in user_ref(uid).collection("focus").order_by("created", direction="DESCENDING").limit(1000).stream():
-            row = doc.to_dict() or {}
-            focus_rows.append({"id": doc.id, "seconds": max(0, int(row.get("seconds", 0) or 0)),
-                               "created": _iso(row.get("created")), "task_id": row.get("task_id")})
-        schedules = []
-        for doc in user_ref(uid).collection("agent_schedules").limit(100).stream():
-            row = doc.to_dict() or {}
-            schedules.append({key: row.get(key) for key in ("name", "goal", "time", "weekdays", "timezone", "enabled")})
-        return task_rows, focus_rows, schedules
+        root_ref = user_ref(uid)
+
+        def load_tasks():
+            rows = []
+            for doc in tasks_ref(uid).limit(500).stream():
+                row = doc.to_dict() or {}
+                rows.append({
+                    "id": doc.id, "title": str(row.get("title", ""))[:240],
+                    "status": str(row.get("status", "pending")), "priority": str(row.get("priority", "medium")),
+                    "due": _iso(row.get("due")), "scheduled": _iso(row.get("scheduled")),
+                    "completed": _iso(row.get("completed")), "steps": row.get("steps", [])[:30] if isinstance(row.get("steps"), list) else [],
+                    "steps_done": row.get("steps_done", [])[:30] if isinstance(row.get("steps_done"), list) else [],
+                    "reschedules": int(row.get("reschedules", 0) or 0),
+                })
+            return rows
+
+        def load_focus():
+            rows = []
+            for doc in root_ref.collection("focus").order_by("created", direction="DESCENDING").limit(1000).stream():
+                row = doc.to_dict() or {}
+                rows.append({"id": doc.id, "seconds": max(0, int(row.get("seconds", 0) or 0)),
+                             "created": _iso(row.get("created")), "task_id": row.get("task_id")})
+            return rows
+
+        def load_schedules():
+            rows = []
+            for doc in root_ref.collection("agent_schedules").limit(100).stream():
+                row = doc.to_dict() or {}
+                rows.append({key: row.get(key) for key in ("name", "goal", "time", "weekdays", "timezone", "enabled")})
+            return rows
+
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            tf = pool.submit(load_tasks)
+            ff = pool.submit(load_focus)
+            sf = pool.submit(load_schedules)
+            return tf.result(), ff.result(), sf.result()
 
     def historical_facts(task_rows, focus_rows):
         now = datetime.now(UTC)
@@ -203,13 +245,19 @@ def create_digital_twin_router(user_dep, user_ref, tasks_ref, sarvam_client, rec
 
     @router.get("/digital-twin/state")
     def state(uid=Depends(user_dep)):
-        task_rows, focus_rows, schedules = snapshot(uid)
+        root_ref = user_ref(uid)
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            snap_future = pool.submit(snapshot, uid)
+            runs_future = pool.submit(lambda: list(root_ref.collection("digital_twin_runs").order_by("created", direction="DESCENDING").limit(20).stream()))
+            profile_future = pool.submit(lambda: root_ref.get().to_dict() or {})
+            task_rows, focus_rows, schedules = snap_future.result()
+            run_docs = runs_future.result()
+            profile = profile_future.result()
         runs = []
-        for doc in user_ref(uid).collection("digital_twin_runs").order_by("created", direction="DESCENDING").limit(20).stream():
+        for doc in run_docs:
             row = doc.to_dict() or {}
             runs.append({"id": doc.id, "created": _iso(row.get("created")), "scenario": row.get("scenario", ""),
                          "prism_choice": row.get("prism_choice"), "summary": (row.get("analysis") or {}).get("summary", "")})
-        profile = user_ref(uid).get().to_dict() or {}
         return {"tasks": task_rows, "focus_sessions": focus_rows[:200], "schedules": schedules,
                 "weekly_focus_hours": profile.get("digital_twin_weekly_focus_hours"),
                 "facts": historical_facts(task_rows, focus_rows), "history": runs}

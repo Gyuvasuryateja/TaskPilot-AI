@@ -1017,8 +1017,10 @@ app.all('/voice-agent/*', (_req, res) =>
 // --- Frontend Serving (Vite dev middleware in dev, static dist in prod) ---
 async function start() {
   if (isProd) {
-    app.use(express.static(distDir))
+    app.use('/assets', express.static(path.join(distDir, 'assets'), { maxAge: '1y', immutable: true }))
+    app.use(express.static(distDir, { maxAge: '1h' }))
     app.get('*', (_req, res) => {
+      res.setHeader('Cache-Control', 'no-cache')
       res.sendFile(path.join(distDir, 'index.html'))
     })
   } else {
