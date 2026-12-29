@@ -153,7 +153,7 @@ function AuthScreen({ onBack, onGuest, theme, onToggleTheme }: { onBack: () => v
       <div className="auth-card-top"><button className="text-btn welcome-back" onClick={onBack}>← Back to TaskPilot</button><button className="icon-btn" aria-label={theme === 'light' ? 'Switch to dark mode' : 'Switch to light mode'} title={theme === 'light' ? 'Dark mode' : 'Light mode'} onClick={onToggleTheme}>{theme === 'light' ? <Moon size={17} /> : <Sun size={17} />}</button></div>
       <Brand /><div className="eyebrow">PERSONAL EXECUTION WORKSPACE</div>
       <h1>Welcome to TaskPilot</h1>
-      <p>Sign in with your Google account to save and sync your workspace, or try Sarvam AI free for 5 minutes as a guest.</p>
+      <p>Sign in with your Google account to save and sync your workspace, or continue as a guest. Every user gets 5 minutes of workspace access.</p>
       <button type="button" className="secondary google-auth-btn" disabled={busy} onClick={async () => {
         setBusy(true); setError('')
         try { await signInWithGoogle() }
@@ -177,7 +177,7 @@ function AuthScreen({ onBack, onGuest, theme, onToggleTheme }: { onBack: () => v
         <span>{busy ? 'Signing in…' : 'Continue with Google'}</span>
       </button>
       {error && <div className="error">{error}</div>}
-      <button type="button" className="text-btn auth-switch guest-switch" onClick={onGuest}>Try free for 5 minutes as guest</button>
+      <button type="button" className="text-btn auth-switch guest-switch" onClick={onGuest}>Try as guest (5 min)</button>
     </div></section>
   </main>
 }
@@ -247,9 +247,12 @@ function App() {
   else screen = <WelcomeSite onOpen={page => openGuest(page)} onSignIn={page => openAuth(page)} theme={theme} onToggleTheme={toggleTheme} />
   return <><AmbientGlow /><ConfettiLayer />{screen}</>
 }
-function GuestUsageTracker({ guestId, onPause, onTick }: { guestId: string; onPause: () => void; onTick: (remaining: number) => void }) {
+function SessionUsageTracker({ actorKey, mode, onPause, onTick }: { actorKey: string; mode: 'guest' | 'user'; onPause: () => void; onTick: (remaining: number) => void }) {
   useEffect(() => {
-    const storageKey = `taskpilot_guest_used_seconds:${guestId}`
+    const storageKey = mode === 'guest'
+      ? `taskpilot_guest_used_seconds:${actorKey}`
+      : `taskpilot_user_used_seconds:${actorKey}`
+    const endpoint = mode === 'guest' ? '/api/guest-usage' : '/api/usage'
     let usedSeconds = 0
     try {
       const saved = Number(localStorage.getItem(storageKey) || '0')
@@ -280,7 +283,7 @@ function GuestUsageTracker({ guestId, onPause, onTick }: { guestId: string; onPa
       sending = true
       const clamped = Math.min(5, Math.max(0, secondsToSend))
       try {
-        const result = await request<{ paused: boolean; used?: number; remaining?: number }>('/api/guest-usage', { seconds: clamped }, 'POST', 15000)
+        const result = await request<{ paused: boolean; used?: number; remaining?: number }>(endpoint, { seconds: clamped }, 'POST', 15000)
         if (typeof result.used === 'number' && result.used > usedSeconds) {
           usedSeconds = Math.min(GUEST_TRIAL_LIMIT_SECONDS, result.used)
           saveLocal()
@@ -288,7 +291,7 @@ function GuestUsageTracker({ guestId, onPause, onTick }: { guestId: string; onPa
         }
         if (result.paused && !stopped) stopNow()
       } catch (error) {
-        if (error instanceof Error && error.message.includes('Guest trial has ended') && !stopped) {
+        if (error instanceof Error && /Guest trial has ended|5-minute session limit/i.test(error.message) && !stopped) {
           stopNow()
         }
       } finally { sending = false }
@@ -323,7 +326,7 @@ function GuestUsageTracker({ guestId, onPause, onTick }: { guestId: string; onPa
       clearInterval(tickTimer)
       document.removeEventListener('visibilitychange', onVisibility)
     }
-  }, [guestId, onPause, onTick])
+  }, [actorKey, mode, onPause, onTick])
   return null
 }
 function Workspace({ user, mode, guestId, initialPage, theme, onToggleTheme, onOpenAuth, onHome, onSignOut, onGuestReset }: { user: WorkspaceIdentity; mode: 'guest' | 'user'; guestId: string; initialPage: Page; theme: 'light' | 'dark'; onToggleTheme: () => void; onOpenAuth: () => void; onHome: () => void; onSignOut: () => void; onGuestReset: (id: string) => void }) {
@@ -708,7 +711,7 @@ function Workspace({ user, mode, guestId, initialPage, theme, onToggleTheme, onO
     : !loaded ? <div className="tp-skeleton-stack" aria-busy="true" aria-label="Loading tasks"><div className="tp-skeleton is-tall" /><div className="tp-skeleton is-tall" /><div className="tp-skeleton is-tall" /></div>
     : <div className="empty"><ListChecks size={24} /><strong>No tasks here yet</strong><span>Create a task or ask the agent to plan one.</span></div>
   return <><div inert={guestPaused} className={['shell', mobileMenuOpen ? 'mobile-menu-open' : '', sidebarCollapsed ? 'sidebar-collapsed' : ''].filter(Boolean).join(' ')}>
-    {mode === 'guest' && !guestPaused && <GuestUsageTracker guestId={guestId} onPause={pause} onTick={setGuestSecondsLeft} />}
+    {!guestPaused && <SessionUsageTracker actorKey={mode === 'guest' ? guestId : user.uid} mode={mode} onPause={pause} onTick={setGuestSecondsLeft} />}
     {mobileMenuOpen && <button className="mobile-menu-backdrop" aria-label="Close navigation" onClick={() => setMobileMenuOpen(false)} />}
     <aside id="workspace-sidebar" className="sidebar">
       <div className="sidebar-top-row">
@@ -733,15 +736,18 @@ function Workspace({ user, mode, guestId, initialPage, theme, onToggleTheme, onO
       <div className="side-label assistant-label">ASSISTANTS</div>
       <nav>{assistantNav.map(({ name, icon: Icon }) => <button key={name} title={name} className={page === name ? 'nav active' : 'nav'} onClick={() => { setPage(name); setMobileMenuOpen(false); if (name === 'Voice assistant') window.dispatchEvent(new Event('taskpilot:open-voice')) }}><Icon size={18} /><span className="nav-label">{name}</span>{page === name && <ChevronRight className="nav-arrow" size={14} />}</button>)}</nav>
       {mode === 'guest' ? <div className="side-bottom guest-side-bottom">
-        <div className="avatar" title={`Guest trial · ${formatTrialTime(guestSecondsLeft)} left`}>G</div><div className="user-info"><strong>Guest trial</strong><span>{formatTrialTime(guestSecondsLeft)} of 5:00 left</span></div>
-        <div className={'guest-trial-meter ' + (guestSecondsLeft <= 60 ? 'is-low' : '')} role="progressbar" aria-valuenow={guestSecondsLeft} aria-valuemin={0} aria-valuemax={GUEST_TRIAL_LIMIT_SECONDS} aria-label="Guest trial remaining time"><span style={{ width: `${Math.max(0, Math.min(100, (guestSecondsLeft / GUEST_TRIAL_LIMIT_SECONDS) * 100))}%` }} /></div>
+        <div className="avatar" title={`Guest session · ${formatTrialTime(guestSecondsLeft)} left`}>G</div><div className="user-info"><strong>Guest session</strong><span>{formatTrialTime(guestSecondsLeft)} of 5:00 left</span></div>
+        <div className={'guest-trial-meter ' + (guestSecondsLeft <= 60 ? 'is-low' : '')} role="progressbar" aria-valuenow={guestSecondsLeft} aria-valuemin={0} aria-valuemax={GUEST_TRIAL_LIMIT_SECONDS} aria-label="Session remaining time"><span style={{ width: `${Math.max(0, Math.min(100, (guestSecondsLeft / GUEST_TRIAL_LIMIT_SECONDS) * 100))}%` }} /></div>
         <button className="text-btn" onClick={onOpenAuth}>Sign in with Google</button>
         <button className="text-btn guest-reset" onClick={() => setResetPrompt(true)}><RotateCcw size={14} /> Reset data</button>
         <button className="text-btn guest-home" onClick={onHome}><Home size={14} /> Home</button>
-      </div> : <div className="side-bottom">
-        <button className="account-sidebar-button" title={user.displayName || 'My account'} onClick={() => openSettings('account')} aria-label="Open My account"><span className="avatar">{(user.displayName || 'U')[0].toUpperCase()}</span><span className="user-info"><strong>{user.displayName || 'My account'}</strong><span>My account</span></span></button>
-        <button className="icon-btn" title="Home" aria-label="Home" onClick={onHome}><Home size={17} /></button>
-        <button className="icon-btn" title="Sign out" aria-label="Sign out" onClick={onSignOut}><LogOut size={17} /></button>
+      </div> : <div className="side-bottom user-side-bottom">
+        <div className="user-side-row">
+          <button className="account-sidebar-button" title={`${user.displayName || 'My account'} · ${formatTrialTime(guestSecondsLeft)} left`} onClick={() => openSettings('account')} aria-label="Open My account"><span className="avatar">{(user.displayName || 'U')[0].toUpperCase()}</span><span className="user-info"><strong>{user.displayName || 'My account'}</strong><span>{formatTrialTime(guestSecondsLeft)} of 5:00 left</span></span></button>
+          <button className="icon-btn" title="Home" aria-label="Home" onClick={onHome}><Home size={17} /></button>
+          <button className="icon-btn" title="Sign out" aria-label="Sign out" onClick={onSignOut}><LogOut size={17} /></button>
+        </div>
+        <div className={'guest-trial-meter ' + (guestSecondsLeft <= 60 ? 'is-low' : '')} role="progressbar" aria-valuenow={guestSecondsLeft} aria-valuemin={0} aria-valuemax={GUEST_TRIAL_LIMIT_SECONDS} aria-label="Session remaining time"><span style={{ width: `${Math.max(0, Math.min(100, (guestSecondsLeft / GUEST_TRIAL_LIMIT_SECONDS) * 100))}%` }} /></div>
       </div>}
     </aside>
     <main className="main"><header className="topbar">
@@ -933,10 +939,15 @@ function Workspace({ user, mode, guestId, initialPage, theme, onToggleTheme, onO
     </div></div>}
   </div>
     {guestPaused && createPortal(<div className="overlay"><div className="modal" role="dialog" aria-modal="true" aria-labelledby="guest-pause-title">
-      <div className="eyebrow">FREE TRIAL ENDED</div><h2 id="guest-pause-title">Sign in with Google to continue</h2>
-      <p>You have used your 5-minute free Sarvam AI trial. Sign in with Google to keep using your workspace.</p>
-      <div className="button-row modal-actions"><button className="primary" onClick={onOpenAuth}>Continue with Google</button>
-      <button className="secondary" onClick={onHome}>Back to home</button></div>
+      <div className="eyebrow">5-MINUTE LIMIT REACHED</div><h2 id="guest-pause-title">Your 5-minute session has ended</h2>
+      <p>{mode === 'guest'
+        ? 'You have used your 5-minute session as a guest. Sign in with Google to start a 5-minute account session, or return home.'
+        : 'You have used your 5-minute session for this account. Return home or sign out when you are ready.'}</p>
+      <div className="button-row modal-actions">
+        {mode === 'guest'
+          ? <><button className="primary" onClick={onOpenAuth}>Continue with Google</button><button className="secondary" onClick={onHome}>Back to home</button></>
+          : <><button className="primary" onClick={onHome}>Back to home</button><button className="secondary" onClick={onSignOut}>Sign out</button></>}
+      </div>
     </div></div>, document.body)}
   </>
 }

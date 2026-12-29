@@ -45,9 +45,21 @@ export function setGuestWorkspace(id: string) {
   if (guestRequests.signal.aborted) guestRequests = new AbortController()
   try { localStorage.setItem(GUEST_ID_KEY, guestId) } catch { /* Keep this session usable without browser storage. */ }
 }
-export function setUserWorkspace() { guestModeEnabled = false; storageRetryAt = 0 }
-export function setLocalSession(token: string) { localSessionToken = token; guestModeEnabled = false }
-export function clearLocalSession() { localSessionToken = ''; guestModeEnabled = false }
+export function setUserWorkspace() {
+  guestModeEnabled = false
+  storageRetryAt = 0
+  if (guestRequests.signal.aborted) guestRequests = new AbortController()
+}
+export function setLocalSession(token: string) {
+  localSessionToken = token
+  guestModeEnabled = false
+  if (guestRequests.signal.aborted) guestRequests = new AbortController()
+}
+export function clearLocalSession() {
+  localSessionToken = ''
+  guestModeEnabled = false
+  if (guestRequests.signal.aborted) guestRequests = new AbortController()
+}
 export function guestCache() {
   try {
     const parse = (key: string, cap: number) => {
@@ -111,10 +123,10 @@ async function requestImpl<T>(path: string, body?: unknown, method?: string, tim
   const attempts = verb.toUpperCase() === 'GET' ? 2 : 1
   for (let attempt = 0; attempt < attempts; attempt++) {
     const controller = new AbortController()
-    const guestSignal = guestModeEnabled ? guestRequests.signal : null
+    const sessionSignal = path === '/api/guest-usage' || path === '/api/usage' ? null : guestRequests.signal
     const stop = () => controller.abort()
-    if (guestSignal?.aborted) throw new Error('Guest access is paused.')
-    guestSignal?.addEventListener('abort', stop)
+    if (sessionSignal?.aborted) throw new Error(guestModeEnabled ? 'Guest access is paused.' : 'Your 5-minute session limit has been reached.')
+    sessionSignal?.addEventListener('abort', stop)
     const timer = setTimeout(() => controller.abort(), verb.toUpperCase() === 'GET' ? Math.min(timeoutMs, 20000) : timeoutMs)
     try {
       const response = await fetch(base + path, {
@@ -146,7 +158,7 @@ async function requestImpl<T>(path: string, body?: unknown, method?: string, tim
         throw new Error('Cannot reach TaskPilot’s backend. Check your connection and try again shortly.')
       }
       throw error
-    } finally { clearTimeout(timer); guestSignal?.removeEventListener('abort', stop) }
+    } finally { clearTimeout(timer); sessionSignal?.removeEventListener('abort', stop) }
   }
   throw new Error('Cannot reach TaskPilot’s backend. Please try again.')
 }
@@ -154,18 +166,18 @@ async function requestImpl<T>(path: string, body?: unknown, method?: string, tim
 export async function streamRequest(
   path: string, body: unknown, onEvent: (event: Record<string, unknown>) => void, signal?: AbortSignal,
 ): Promise<void> {
-  const guestSignal = guestModeEnabled ? guestRequests.signal : null
+  const sessionSignal = guestRequests.signal
   const controller = new AbortController()
   const stop = () => controller.abort()
-  if (guestSignal?.aborted || signal?.aborted) throw new Error('Request paused.')
-  guestSignal?.addEventListener('abort', stop)
+  if (sessionSignal.aborted || signal?.aborted) throw new Error('Request paused.')
+  sessionSignal.addEventListener('abort', stop)
   signal?.addEventListener('abort', stop)
   const track = guestModeEnabled
   if (track) pendingWork++
   try { await streamRequestImpl(path, body, onEvent, controller.signal) }
   finally {
     if (track) pendingWork--
-    guestSignal?.removeEventListener('abort', stop)
+    sessionSignal.removeEventListener('abort', stop)
     signal?.removeEventListener('abort', stop)
   }
 }
@@ -366,6 +378,32 @@ function localWorkspaceRequest(
   const data = (body && typeof body === 'object' && !(body instanceof FormData)) ? (body as Record<string, unknown>) : {}
   const store = readLocalStore(uid)
   const save = () => writeLocalStore(uid, store)
+  const usageStorageKey = `taskpilot_user_used_seconds:${uid}`
+  const limitSeconds = 300
+  const readUsed = () => {
+    try {
+      const saved = Number(localStorage.getItem(usageStorageKey) || '0')
+      return Number.isFinite(saved) && saved > 0 ? Math.min(limitSeconds, saved) : 0
+    } catch { return 0 }
+  }
+
+  if (rawPath === '/api/usage' && upperVerb === 'POST') {
+    const inc = Math.min(5, Math.max(0, Number(data.seconds) || 0))
+    const used = Math.min(limitSeconds, readUsed() + inc)
+    try { localStorage.setItem(usageStorageKey, String(used.toFixed(1))) } catch { /* Optional mirror. */ }
+    return {
+      handled: true,
+      data: {
+        paused: used >= limitSeconds,
+        used: Number(used.toFixed(2)),
+        remaining: Number(Math.max(0, limitSeconds - used).toFixed(2)),
+        limit: limitSeconds,
+      },
+    }
+  }
+  if (readUsed() >= limitSeconds) {
+    throw new Error('Your 5-minute session limit has been reached.')
+  }
 
   if (rawPath === '/settings/sarvam-key' && upperVerb === 'GET') {
     return { handled: true, data: { configured: false, source: 'none', masked: null, embedding_access: null } }

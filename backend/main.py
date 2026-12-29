@@ -197,11 +197,17 @@ def user(
         if not re.fullmatch(r"[a-f0-9-]{16,64}", guest_id, re.IGNORECASE):
             raise HTTPException(401, "Invalid guest workspace ID")
         uid = "guest_" + guest_id.lower()
-        if actor_store.guest_usage_seconds(uid) >= GUEST_TRIAL_SECONDS:
-            raise HTTPException(403, "Guest trial has ended. Sign in with Google to continue.")
         actor_store.guest_seen[uid] = time.time()
     else:
         raise HTTPException(401, 'Sign in or use a guest workspace ID.')
+    if request.url.path not in ("/api/guest-usage", "/api/usage", "/api/guest-data"):
+        if actor_store.guest_usage_seconds(uid) >= GUEST_TRIAL_SECONDS:
+            detail = (
+                "Guest trial has ended. Sign in with Google to continue."
+                if uid.startswith("guest_")
+                else "Your 5-minute session limit has been reached."
+            )
+            raise HTTPException(403, detail)
     if not uid.startswith(("guest_", "local_")) and firestore_cooldown_remaining():
         raise HTTPException(503, "Workspace storage quota is exhausted. Check Firebase Firestore usage or try again after the quota resets.",
                             headers={"Retry-After": str(firestore_cooldown_remaining())})
@@ -375,6 +381,17 @@ class GuestImportInput(GuestHydrateInput):
 
 class GuestUsageInput(BaseModel):
     seconds: float = Field(default=0, ge=0, le=5)
+
+
+@app.post("/api/usage")
+def record_usage(data: GuestUsageInput, uid=Depends(user)):
+    used = actor_store.add_guest_usage(uid, data.seconds, GUEST_TRIAL_SECONDS)
+    return {
+        "paused": used >= GUEST_TRIAL_SECONDS,
+        "used": round(used, 2),
+        "remaining": round(max(0.0, GUEST_TRIAL_SECONDS - used), 2),
+        "limit": GUEST_TRIAL_SECONDS,
+    }
 
 
 @app.post("/api/guest-usage")
