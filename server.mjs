@@ -17,7 +17,7 @@ const SARVAM_VOICE_APP = {
 }
 const SARVAM_MANAGED_AGENT_ID = process.env.SARVAM_MANAGED_AGENT_ID || '01MAS94PTKQYX460ASQ9VFKM4N'
 
-const SESSION_LIMIT_SECONDS = 5 * 60
+const SESSION_LIMIT_SECONDS = 10 * 60
 const GUEST_TRIAL_SECONDS = SESSION_LIMIT_SECONDS
 const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000
 
@@ -101,7 +101,7 @@ function isGuestExpired(actor) {
 function expiredMessage(actor) {
   return actor?.kind === 'guest'
     ? 'Guest trial has ended. Sign in with Google to continue.'
-    : 'Your 5-minute session limit has been reached.'
+    : 'Your 10-minute session limit has been reached.'
 }
 
 function requireActor(req, res, next) {

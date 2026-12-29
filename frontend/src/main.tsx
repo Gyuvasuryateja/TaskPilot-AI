@@ -23,6 +23,7 @@ import { Settings } from './Settings'
 import { ResearchReports } from './ResearchReports'
 import { MailIntelligence } from './MailIntelligence'
 import { AnalyticsChartsGrid, OverviewActivityChart } from './DashboardCharts'
+import { getCachedTaskTranslation, getTaskStrings, needsTaskTranslation, translateTaskStrings } from './taskTranslations'
 import './research.css'
 import './mobile.css'
 import './saas-theme.css'
@@ -88,7 +89,7 @@ function ReplyText({ text }: { text: string }) {
     : b.kind === 'h' ? <h3 key={i}>{inline(b.lines[0])}</h3> : <p key={i}>{inline(b.lines[0])}</p>)}</div>
 }
 type WorkspaceIdentity = { uid: string; displayName: string | null; email: string | null; firebaseUser?: User; kind?: 'guest' }
-const GUEST_TRIAL_LIMIT_SECONDS = 300
+const GUEST_TRIAL_LIMIT_SECONDS = 600
 
 function SarvamAgentArtwork() {
   return (
@@ -153,7 +154,7 @@ function AuthScreen({ onBack, onGuest, theme, onToggleTheme }: { onBack: () => v
       <div className="auth-card-top"><button className="text-btn welcome-back" onClick={onBack}>← Back to TaskPilot</button><button className="icon-btn" aria-label={theme === 'light' ? 'Switch to dark mode' : 'Switch to light mode'} title={theme === 'light' ? 'Dark mode' : 'Light mode'} onClick={onToggleTheme}>{theme === 'light' ? <Moon size={17} /> : <Sun size={17} />}</button></div>
       <Brand /><div className="eyebrow">PERSONAL EXECUTION WORKSPACE</div>
       <h1>Welcome to TaskPilot</h1>
-      <p>Sign in with your Google account to save and sync your workspace, or continue as a guest. Every user gets 5 minutes of workspace access.</p>
+      <p>Sign in with your Google account to save and sync your workspace, or continue as a guest. Every user gets 10 minutes of workspace access.</p>
       <button type="button" className="secondary google-auth-btn" disabled={busy} onClick={async () => {
         setBusy(true); setError('')
         try { await signInWithGoogle() }
@@ -177,7 +178,7 @@ function AuthScreen({ onBack, onGuest, theme, onToggleTheme }: { onBack: () => v
         <span>{busy ? 'Signing in…' : 'Continue with Google'}</span>
       </button>
       {error && <div className="error">{error}</div>}
-      <button type="button" className="text-btn auth-switch guest-switch" onClick={onGuest}>Try as guest (5 min)</button>
+      <button type="button" className="text-btn auth-switch guest-switch" onClick={onGuest}>Try as guest (10 min)</button>
     </div></section>
   </main>
 }
@@ -291,7 +292,7 @@ function SessionUsageTracker({ actorKey, mode, onPause, onTick }: { actorKey: st
         }
         if (result.paused && !stopped) stopNow()
       } catch (error) {
-        if (error instanceof Error && /Guest trial has ended|5-minute session limit/i.test(error.message) && !stopped) {
+        if (error instanceof Error && /Guest trial has ended|5-minute session limit|10-minute session limit/i.test(error.message) && !stopped) {
           stopNow()
         }
       } finally { sending = false }
@@ -370,6 +371,20 @@ function Workspace({ user, mode, guestId, initialPage, theme, onToggleTheme, onO
   const [modal, setModal] = useState(false)
   const [resetPrompt, setResetPrompt] = useState(false); const [importPrompt, setImportPrompt] = useState(false); const [importBusy, setImportBusy] = useState(false)
   const [notice, setNotice] = useState(''); const [lang, setLang] = useState('en-IN')
+  const [taskLang, setTaskLang] = useState<string>(() => {
+    try { return localStorage.getItem('taskpilot-task-language') || 'en-IN' } catch { return 'en-IN' }
+  })
+  const [taskTranslations, setTaskTranslations] = useState<Record<string, string>>({})
+  const [taskTranslating, setTaskTranslating] = useState(false)
+  const [taskTranslateError, setTaskTranslateError] = useState('')
+  const [showOriginalTasks, setShowOriginalTasks] = useState(false)
+  const [taskTranslateTick, setTaskTranslateTick] = useState(0)
+  const updateTaskLang = useCallback((nextLang: string) => {
+    setTaskLang(nextLang)
+    setShowOriginalTasks(false)
+    setTaskTranslateError('')
+    try { localStorage.setItem('taskpilot-task-language', nextLang) } catch { /* Optional preference. */ }
+  }, [])
   const [recording, setRecording] = useState(false); const recorder = useRef<MediaRecorder | null>(null)
   const [agentText, setAgentText] = useState(''); const [busy, setBusy] = useState(false)
   const [responseLanguage, setResponseLanguage] = useState('auto')
@@ -683,6 +698,68 @@ function Workspace({ user, mode, guestId, initialPage, theme, onToggleTheme, onO
       if (run === speechRun.current) setSpeaking(false)
     }
   }
+  const taskStrings = getTaskStrings(taskLang)
+  const taskLangName = (languages.find(([code]) => code === taskLang)?.[1] || taskLang).split(' · ')[0]
+  useEffect(() => {
+    if (tasks.length === 0) {
+      setTaskTranslating(false)
+      setTaskTranslateError('')
+      return
+    }
+    const allTexts: string[] = []
+    for (const t of tasks) {
+      if (t.title) allTexts.push(t.title)
+      for (const s of t.steps) if (s) allTexts.push(s)
+    }
+    const toTranslate = allTexts.filter(txt => needsTaskTranslation(txt, taskLang))
+    if (toTranslate.length === 0) {
+      setTaskTranslating(false)
+      setTaskTranslateError('')
+      return
+    }
+    let cancelled = false
+    const cachedSeed: Record<string, string> = {}
+    let hasMissing = false
+    for (const txt of toTranslate) {
+      const clean = txt.replace(/\s+/g, ' ').trim()
+      const hit = getCachedTaskTranslation(clean, taskLang)
+      if (hit) cachedSeed[`${taskLang}::${clean}`] = hit
+      else hasMissing = true
+    }
+    if (Object.keys(cachedSeed).length > 0) {
+      setTaskTranslations(prev => ({ ...prev, ...cachedSeed }))
+    }
+    if (!hasMissing || guestPaused) {
+      setTaskTranslating(false)
+      return
+    }
+    setTaskTranslating(true)
+    setTaskTranslateError('')
+    void translateTaskStrings(toTranslate, taskLang)
+      .then(result => {
+        if (cancelled) return
+        const nextEntries: Record<string, string> = {}
+        for (const [orig, translated] of Object.entries(result.map)) {
+          nextEntries[`${taskLang}::${orig}`] = translated
+        }
+        if (Object.keys(nextEntries).length > 0) {
+          setTaskTranslations(prev => ({ ...prev, ...nextEntries }))
+        }
+        setTaskTranslateError(result.error || '')
+      })
+      .finally(() => {
+        if (!cancelled) setTaskTranslating(false)
+      })
+    return () => { cancelled = true }
+  }, [tasks, taskLang, taskTranslateTick, guestPaused])
+  const displayTaskText = useCallback((raw: string) => {
+    if (showOriginalTasks || !raw) return raw
+    const clean = raw.replace(/\s+/g, ' ').trim()
+    if (!needsTaskTranslation(clean, taskLang)) return raw
+    return taskTranslations[`${taskLang}::${clean}`] || getCachedTaskTranslation(clean, taskLang) || raw
+  }, [showOriginalTasks, taskLang, taskTranslations])
+  const priorityLabel = (p: string) => p === 'high' ? taskStrings.high : p === 'low' ? taskStrings.low : taskStrings.medium
+  const taskDateText = (v: string | null) => v ? new Date(v).toLocaleString(taskLang, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : taskStrings.unscheduled
   const pending = tasks.filter(t => t.status === 'pending')
   const completed = tasks.filter(t => t.status === 'completed')
   const streak = streakOf(tasks)
@@ -690,26 +767,29 @@ function Workspace({ user, mode, guestId, initialPage, theme, onToggleTheme, onO
   const sorted = [...tasks].sort((a, b) => Number(a.status === 'completed') - Number(b.status === 'completed') || (a.scheduled || a.due || '9999').localeCompare(b.scheduled || b.due || '9999'))
   const filtered = sorted.filter(t => (statusFilter === 'all' || t.status === statusFilter)
     && (priorityFilter === 'all' || t.priority === priorityFilter)
-    && (t.title + ' ' + t.steps.join(' ')).toLowerCase().includes(query.trim().toLowerCase()))
+    && (
+      (t.title + ' ' + t.steps.join(' ')).toLowerCase().includes(query.trim().toLowerCase()) ||
+      (displayTaskText(t.title) + ' ' + t.steps.map(displayTaskText).join(' ')).toLowerCase().includes(query.trim().toLowerCase())
+    ))
   const todayTasks = pending.filter(t => (t.scheduled && day(t.scheduled) === day(new Date())) || (t.due && day(t.due) === day(new Date())))
   const taskList = (list: Task[], detailed = false) => list.length ? <div className="task-list">{list.map(t => <div className={detailed ? "task-row task-card" : "task-row"} key={t.id}>
     <button className={'check ' + (t.status === 'completed' ? 'checked' : '')} onClick={e => void toggleTask(t, e)} aria-label="Toggle task completion">{t.status === 'completed' && <Check size={14} />}</button>
-    <div className="task-body"><strong className={'task-title ' + (t.status === 'completed' ? 'struck' : '')}>{t.title}</strong>
-      <span className="task-meta"><Clock3 size={13} /> {dateText(t.scheduled || t.due)} {t.reschedules > 0 && ' · Rescheduled ' + t.reschedules + '×'}</span>
-      {detailed && t.due && t.scheduled && <span className="task-meta">Deadline · {dateText(t.due)}</span>}
-      {detailed && t.steps.length > 0 && <div className="steps">{t.steps.map((s, i) => <label key={i}><input type="checkbox" checked={t.steps_done.includes(i)} onChange={() => void step(t, i)} />{s}</label>)}</div>}
-    </div><span className={'pill priority-text ' + t.priority}>{t.priority}</span>
+    <div className="task-body"><strong className={'task-title ' + (t.status === 'completed' ? 'struck' : '')}>{displayTaskText(t.title)}</strong>
+      <span className="task-meta"><Clock3 size={13} /> {taskDateText(t.scheduled || t.due)} {t.reschedules > 0 && ` · ${taskStrings.rescheduled} ${t.reschedules}×`}</span>
+      {detailed && t.due && t.scheduled && <span className="task-meta">{taskStrings.deadline} · {taskDateText(t.due)}</span>}
+      {detailed && t.steps.length > 0 && <div className="steps">{t.steps.map((s, i) => <label key={i}><input type="checkbox" checked={t.steps_done.includes(i)} onChange={() => void step(t, i)} />{displayTaskText(s)}</label>)}</div>}
+    </div><span className={'pill priority-text ' + t.priority}>{priorityLabel(t.priority)}</span>
     {detailed && t.status === 'pending' && <div>
-      <button className="text-btn" disabled={productBusy} onClick={() => void triageTask(t)}>Prism triage</button>
-      {triageResults[t.id] && <div className="muted">Suggested {triageResults[t.id].priority} ({Math.round((triageResults[t.id].probabilities[triageResults[t.id].priority] || 0) * 100)}%)
+      <button className="text-btn" disabled={productBusy} onClick={() => void triageTask(t)}>{taskStrings.triage}</button>
+      {triageResults[t.id] && <div className="muted">{taskStrings.suggested} {priorityLabel(triageResults[t.id].priority)} ({Math.round((triageResults[t.id].probabilities[triageResults[t.id].priority] || 0) * 100)}%)
         <button className="text-btn" onClick={() => {
           void request('/tasks/' + t.id, { priority: triageResults[t.id].priority }, 'PATCH').then(refresh).catch(e => setError(e.message))
-        }}>Apply</button></div>}
+        }}>{taskStrings.apply}</button></div>}
     </div>}
   </div>)}</div> : tasksError && !tasksLoaded
-    ? <div className="empty"><Circle size={24} /><strong>Tasks unavailable</strong><span>{tasksError}</span><button className="text-btn" onClick={() => { setError(''); void refresh() }}>Retry</button></div>
+    ? <div className="empty"><Circle size={24} /><strong>Tasks unavailable</strong><span>{tasksError}</span><button className="text-btn" onClick={() => { setError(''); void refresh() }}>{taskStrings.retry}</button></div>
     : !loaded ? <div className="tp-skeleton-stack" aria-busy="true" aria-label="Loading tasks"><div className="tp-skeleton is-tall" /><div className="tp-skeleton is-tall" /><div className="tp-skeleton is-tall" /></div>
-    : <div className="empty"><ListChecks size={24} /><strong>No tasks here yet</strong><span>Create a task or ask the agent to plan one.</span></div>
+    : <div className="empty"><ListChecks size={24} /><strong>{taskStrings.noTasks}</strong><span>{taskStrings.noTasksHint}</span></div>
   return <><div inert={guestPaused} className={['shell', mobileMenuOpen ? 'mobile-menu-open' : '', sidebarCollapsed ? 'sidebar-collapsed' : ''].filter(Boolean).join(' ')}>
     {!guestPaused && <SessionUsageTracker actorKey={mode === 'guest' ? guestId : user.uid} mode={mode} onPause={pause} onTick={setGuestSecondsLeft} />}
     {mobileMenuOpen && <button className="mobile-menu-backdrop" aria-label="Close navigation" onClick={() => setMobileMenuOpen(false)} />}
@@ -736,14 +816,14 @@ function Workspace({ user, mode, guestId, initialPage, theme, onToggleTheme, onO
       <div className="side-label assistant-label">ASSISTANTS</div>
       <nav>{assistantNav.map(({ name, icon: Icon }) => <button key={name} title={name} className={page === name ? 'nav active' : 'nav'} onClick={() => { setPage(name); setMobileMenuOpen(false); if (name === 'Voice assistant') window.dispatchEvent(new Event('taskpilot:open-voice')) }}><Icon size={18} /><span className="nav-label">{name}</span>{page === name && <ChevronRight className="nav-arrow" size={14} />}</button>)}</nav>
       {mode === 'guest' ? <div className="side-bottom guest-side-bottom">
-        <div className="avatar" title={`Guest session · ${formatTrialTime(guestSecondsLeft)} left`}>G</div><div className="user-info"><strong>Guest session</strong><span>{formatTrialTime(guestSecondsLeft)} of 5:00 left</span></div>
+        <div className="avatar" title={`Guest session · ${formatTrialTime(guestSecondsLeft)} left`}>G</div><div className="user-info"><strong>Guest session</strong><span>{formatTrialTime(guestSecondsLeft)} of 10:00 left</span></div>
         <div className={'guest-trial-meter ' + (guestSecondsLeft <= 60 ? 'is-low' : '')} role="progressbar" aria-valuenow={guestSecondsLeft} aria-valuemin={0} aria-valuemax={GUEST_TRIAL_LIMIT_SECONDS} aria-label="Session remaining time"><span style={{ width: `${Math.max(0, Math.min(100, (guestSecondsLeft / GUEST_TRIAL_LIMIT_SECONDS) * 100))}%` }} /></div>
         <button className="text-btn" onClick={onOpenAuth}>Sign in with Google</button>
         <button className="text-btn guest-reset" onClick={() => setResetPrompt(true)}><RotateCcw size={14} /> Reset data</button>
         <button className="text-btn guest-home" onClick={onHome}><Home size={14} /> Home</button>
       </div> : <div className="side-bottom user-side-bottom">
         <div className="user-side-row">
-          <button className="account-sidebar-button" title={`${user.displayName || 'My account'} · ${formatTrialTime(guestSecondsLeft)} left`} onClick={() => openSettings('account')} aria-label="Open My account"><span className="avatar">{(user.displayName || 'U')[0].toUpperCase()}</span><span className="user-info"><strong>{user.displayName || 'My account'}</strong><span>{formatTrialTime(guestSecondsLeft)} of 5:00 left</span></span></button>
+          <button className="account-sidebar-button" title={`${user.displayName || 'My account'} · ${formatTrialTime(guestSecondsLeft)} left`} onClick={() => openSettings('account')} aria-label="Open My account"><span className="avatar">{(user.displayName || 'U')[0].toUpperCase()}</span><span className="user-info"><strong>{user.displayName || 'My account'}</strong><span>{formatTrialTime(guestSecondsLeft)} of 10:00 left</span></span></button>
           <button className="icon-btn" title="Home" aria-label="Home" onClick={onHome}><Home size={17} /></button>
           <button className="icon-btn" title="Sign out" aria-label="Sign out" onClick={onSignOut}><LogOut size={17} /></button>
         </div>
@@ -808,24 +888,56 @@ function Workspace({ user, mode, guestId, initialPage, theme, onToggleTheme, onO
         </section>
         <div className="lower-grid"><section className="panel"><div className="panel-head"><div><div className="eyebrow">WORK QUEUE</div><h2>Upcoming tasks</h2></div><button className="text-btn" onClick={() => setPage('Tasks')}>View all <ArrowRight size={15} /></button></div>{taskList(sorted.slice(0, 5))}</section>
           <section className="panel"><div className="panel-head"><div><div className="eyebrow">TODAY</div><h2>Schedule</h2></div><CalendarDays size={20} /></div>
-            {todayTasks.length ? todayTasks.map(t => <div className="schedule-item" key={t.id}><span className="schedule-time">{dateText(t.scheduled || t.due)}</span><div><strong>{t.title}</strong><span className={'priority-text ' + t.priority}>{t.priority} priority</span></div></div>)
+            {todayTasks.length ? todayTasks.map(t => <div className="schedule-item" key={t.id}><span className="schedule-time">{taskDateText(t.scheduled || t.due)}</span><div><strong>{displayTaskText(t.title)}</strong><span className={'priority-text ' + t.priority}>{priorityLabel(t.priority)}</span></div></div>)
               : tasksError && !tasksLoaded ? <div className="empty"><CalendarDays size={24} /><strong>Schedule unavailable</strong><span>{tasksError}</span><button className="text-btn" onClick={() => { setError(''); void refresh() }}>Retry</button></div>
               : !loaded ? <div className="tp-skeleton-stack" aria-busy="true"><div className="tp-skeleton is-tall" /><div className="tp-skeleton is-tall" /></div>
               : <div className="empty"><CalendarDays size={24} /><strong>Nothing scheduled today</strong><span>Ask the agent to schedule your work.</span></div>}
           </section></div>
       </>}
-      {page === 'Tasks' && <><div className="heading"><div><div className="eyebrow">WORK QUEUE</div><h1>Tasks</h1><p>Your plans, steps and priorities.</p></div><button className="primary" onClick={() => setModal(true)}><Plus size={18} /> New task</button></div>
+      {page === 'Tasks' && <><div className="heading"><div><div className="eyebrow">{taskStrings.eyebrow}</div><h1>{taskStrings.title}</h1><p>{taskStrings.subtitle}</p></div><button className="primary" onClick={() => setModal(true)}><Plus size={18} /> {taskStrings.newTask}</button></div>
         <section className="panel tasks-panel">
           <div className="task-tools">
-            <input aria-label="Search tasks" placeholder="Search tasks or steps…" value={query} onChange={e => setQuery(e.target.value)} />
-            <div className="segmented" role="group" aria-label="Filter by status">{(['all', 'pending', 'completed'] as const).map(status => <button type="button" key={status} className={statusFilter === status ? 'active' : ''} aria-pressed={statusFilter === status} onClick={() => setStatusFilter(status)}>{status === 'all' ? 'All' : status === 'pending' ? 'Pending' : 'Completed'}</button>)}</div>
+            <input aria-label={taskStrings.searchPlaceholder} placeholder={taskStrings.searchPlaceholder} value={query} onChange={e => setQuery(e.target.value)} />
+            <div className="segmented" role="group" aria-label="Filter by status">{(['all', 'pending', 'completed'] as const).map(status => <button type="button" key={status} className={statusFilter === status ? 'active' : ''} aria-pressed={statusFilter === status} onClick={() => setStatusFilter(status)}>{status === 'all' ? taskStrings.all : status === 'pending' ? taskStrings.pending : taskStrings.completed}</button>)}</div>
             <select aria-label="Filter by priority" value={priorityFilter} onChange={e => setPriorityFilter(e.target.value)}>
-              <option value="all">All priorities</option><option value="high">High</option><option value="medium">Medium</option><option value="low">Low</option>
+              <option value="all">{taskStrings.allPriorities}</option><option value="high">{taskStrings.high}</option><option value="medium">{taskStrings.medium}</option><option value="low">{taskStrings.low}</option>
             </select>
+            <label className="task-lang-select" title="Show task labels, titles, and steps in the selected language">
+              <Globe size={15} />
+              <select aria-label={taskStrings.taskLanguage} value={taskLang} onChange={e => updateTaskLang(e.target.value)}>
+                {languageOptions()}
+              </select>
+            </label>
           </div>
-          <div className="results-label">{tasksError && !tasksLoaded ? 'Tasks unavailable' : `${filtered.length} of ${tasks.length} tasks`}</div>
+          {(taskTranslating || taskTranslateError || (tasks.length > 0 && taskLang !== 'en-IN')) && (
+            <div className="task-translation-bar" role="status">
+              <span>
+                {taskTranslating
+                  ? taskStrings.translating.replace('{lang}', taskLangName)
+                  : taskTranslateError
+                    ? `${taskTranslateError} Showing original task text.`
+                    : `Showing tasks in ${taskLangName}`}
+              </span>
+              <div className="task-translation-actions">
+                {taskTranslateError && (
+                  <>
+                    <button type="button" className="text-btn" onClick={() => setTaskTranslateTick(n => n + 1)}>{taskStrings.retry}</button>
+                    {/Sarvam API key|Settings/i.test(taskTranslateError) && (
+                      <button type="button" className="text-btn" onClick={() => setPage('Settings')}>{taskStrings.openSettings}</button>
+                    )}
+                  </>
+                )}
+                {!taskTranslateError && !taskTranslating && taskLang !== 'en-IN' && (
+                  <button type="button" className="text-btn" onClick={() => setShowOriginalTasks(v => !v)}>
+                    {showOriginalTasks ? taskStrings.showTranslated : taskStrings.showOriginal}
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+          <div className="results-label">{tasksError && !tasksLoaded ? 'Tasks unavailable' : taskStrings.tasksOf.replace('{shown}', String(filtered.length)).replace('{total}', String(tasks.length))}</div>
           {filtered.length ? taskList(filtered, true) : tasks.length
-            ? <div className="empty"><strong>No matching tasks</strong><button className="text-btn" onClick={() => { setQuery(''); setStatusFilter('all'); setPriorityFilter('all') }}>Clear filters</button></div>
+            ? <div className="empty"><strong>{taskStrings.noMatch}</strong><button className="text-btn" onClick={() => { setQuery(''); setStatusFilter('all'); setPriorityFilter('all') }}>{taskStrings.clearFilters}</button></div>
             : taskList([], true)}
         </section></>}
       {page === 'Website Assistant' && <WebsiteAssistant language={lang} speak={speak} speaking={speaking} stopSpeaking={stopSpeaking} />}
@@ -939,10 +1051,10 @@ function Workspace({ user, mode, guestId, initialPage, theme, onToggleTheme, onO
     </div></div>}
   </div>
     {guestPaused && createPortal(<div className="overlay"><div className="modal" role="dialog" aria-modal="true" aria-labelledby="guest-pause-title">
-      <div className="eyebrow">5-MINUTE LIMIT REACHED</div><h2 id="guest-pause-title">Your 5-minute session has ended</h2>
+      <div className="eyebrow">10-MINUTE LIMIT REACHED</div><h2 id="guest-pause-title">Your 10-minute session has ended</h2>
       <p>{mode === 'guest'
-        ? 'You have used your 5-minute session as a guest. Sign in with Google to start a 5-minute account session, or return home.'
-        : 'You have used your 5-minute session for this account. Return home or sign out when you are ready.'}</p>
+        ? 'You have used your 10-minute session as a guest. Sign in with Google to start a 10-minute account session, or return home.'
+        : 'You have used your 10-minute session for this account. Return home or sign out when you are ready.'}</p>
       <div className="button-row modal-actions">
         {mode === 'guest'
           ? <><button className="primary" onClick={onOpenAuth}>Continue with Google</button><button className="secondary" onClick={onHome}>Back to home</button></>

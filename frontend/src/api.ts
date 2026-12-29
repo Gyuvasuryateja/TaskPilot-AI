@@ -125,7 +125,7 @@ async function requestImpl<T>(path: string, body?: unknown, method?: string, tim
     const controller = new AbortController()
     const sessionSignal = path === '/api/guest-usage' || path === '/api/usage' ? null : guestRequests.signal
     const stop = () => controller.abort()
-    if (sessionSignal?.aborted) throw new Error(guestModeEnabled ? 'Guest access is paused.' : 'Your 5-minute session limit has been reached.')
+    if (sessionSignal?.aborted) throw new Error(guestModeEnabled ? 'Guest access is paused.' : 'Your 10-minute session limit has been reached.')
     sessionSignal?.addEventListener('abort', stop)
     const timer = setTimeout(() => controller.abort(), verb.toUpperCase() === 'GET' ? Math.min(timeoutMs, 20000) : timeoutMs)
     try {
@@ -379,7 +379,7 @@ function localWorkspaceRequest(
   const store = readLocalStore(uid)
   const save = () => writeLocalStore(uid, store)
   const usageStorageKey = `taskpilot_user_used_seconds:${uid}`
-  const limitSeconds = 300
+  const limitSeconds = 600
   const readUsed = () => {
     try {
       const saved = Number(localStorage.getItem(usageStorageKey) || '0')
@@ -402,7 +402,7 @@ function localWorkspaceRequest(
     }
   }
   if (readUsed() >= limitSeconds) {
-    throw new Error('Your 5-minute session limit has been reached.')
+    throw new Error('Your 10-minute session limit has been reached.')
   }
 
   if (rawPath === '/settings/sarvam-key' && upperVerb === 'GET') {

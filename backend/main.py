@@ -169,7 +169,7 @@ def _rate_actor(request: Request, uid: str):
     _rate_hit(f"ip:{client_ip(request)}:{category}", ip_limit)
 
 
-GUEST_TRIAL_SECONDS = 5 * 60
+GUEST_TRIAL_SECONDS = 10 * 60
 
 
 def user(
@@ -205,7 +205,7 @@ def user(
             detail = (
                 "Guest trial has ended. Sign in with Google to continue."
                 if uid.startswith("guest_")
-                else "Your 5-minute session limit has been reached."
+                else "Your 10-minute session limit has been reached."
             )
             raise HTTPException(403, detail)
     if not uid.startswith(("guest_", "local_")) and firestore_cooldown_remaining():
