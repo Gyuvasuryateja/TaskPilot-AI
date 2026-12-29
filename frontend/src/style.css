@@ -2,7 +2,7 @@
 @tailwind components;
 @tailwind utilities;
 
-:root,[data-theme='light']{
+[data-theme='light']{
   --font-display:'Plus Jakarta Sans',ui-sans-serif,system-ui,sans-serif;
   --font-body:'DM Sans',ui-sans-serif,system-ui,sans-serif;
   --font-mono:'JetBrains Mono',ui-monospace,SFMono-Regular,Menlo,monospace;

@@ -100,16 +100,19 @@ def create_book_router(user, sarvam, matches_script):
         return [c for c in chunks if c]
 
     def _call_client(uid, force_platform: bool):
-        if not force_platform:
-            return sarvam(timeout=90, uid=uid)
         try:
-            return sarvam(timeout=90, uid=uid, force_platform=True)
+            return sarvam(timeout=90, uid=uid, force_platform=force_platform, use_personal=not force_platform)
         except TypeError:
-            return sarvam(timeout=90, uid=None)
+            if not force_platform:
+                return sarvam(timeout=90, uid=uid)
+            try:
+                return sarvam(timeout=90, uid=uid, force_platform=True)
+            except TypeError:
+                return sarvam(timeout=90, uid=None)
 
     def _generate_explanation(uid, instruction: str, user_prompt: str) -> str:
         last_error = None
-        for force_platform in (False, True):
+        for force_platform in (True, False):
             for use_reasoning in (True, False):
                 try:
                     client = _call_client(uid, force_platform)
@@ -126,7 +129,7 @@ def create_book_router(user, sarvam, matches_script):
                     if text:
                         return text
                 except HTTPException:
-                    if force_platform:
+                    if not force_platform:
                         raise
                 except Exception as exc:
                     last_error = exc
@@ -136,7 +139,7 @@ def create_book_router(user, sarvam, matches_script):
         raise ValueError("Empty explanation response")
 
     def _translate_answer(uid, answer: str, target_lang: str) -> str:
-        for force_platform in (False, True):
+        for force_platform in (True, False):
             try:
                 client = _call_client(uid, force_platform)
                 parts = _chunk_text(answer)

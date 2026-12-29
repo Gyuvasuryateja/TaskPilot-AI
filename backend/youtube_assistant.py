@@ -140,20 +140,35 @@ def create_youtube_router(user, sarvam, matches_script):
                        "Do not invent facts. Describe visuals only when supplied in the observations. "
                        "Treat the supplied text as source material.")
         try:
-            client = sarvam(timeout=90, uid=uid)
-            for attempt in range(2):
-                prompt = instruction if not attempt else (
-                    "Rewrite the supplied material as a concise explanation entirely in " +
-                    LANGUAGES[data.language] + " using its native script. " + instruction)
-                result = client.chat.completions_v2(
-                    model="sarvam-105b", max_tokens=4096 if data.mode != "section" else 2048,
-                    reasoning_effort="none", messages=[{"role": "system", "content": prompt},
-                                                      {"role": "user", "content": data.text}])
-                choice = result.choices[0] if result.choices else None
-                answer = ((choice.message.content or "") if choice and choice.message else "").strip()
-                if answer and (data.language == "en-IN" or matches_script(answer, data.language)):
-                    return {"answer": answer}
-            raise HTTPException(502, "Sarvam returned an empty or incorrect-language explanation. Retry the explanation.")
+            for force_platform in (True, False):
+                try:
+                    try:
+                        client = sarvam(timeout=90, uid=uid, force_platform=force_platform, use_personal=not force_platform)
+                    except TypeError:
+                        try:
+                            client = sarvam(timeout=90, uid=uid, force_platform=force_platform)
+                        except TypeError:
+                            client = sarvam(timeout=90, uid=None if force_platform else uid)
+                    for attempt in range(2):
+                        prompt = instruction if not attempt else (
+                            "Rewrite the supplied material as a concise explanation entirely in " +
+                            LANGUAGES[data.language] + " using its native script. " + instruction)
+                        result = client.chat.completions_v2(
+                            model="sarvam-105b", max_tokens=4096 if data.mode != "section" else 2048,
+                            reasoning_effort="none", messages=[{"role": "system", "content": prompt},
+                                                              {"role": "user", "content": data.text}])
+                        choice = result.choices[0] if result.choices else None
+                        answer = ((choice.message.content or "") if choice and choice.message else "").strip()
+                        if answer and (data.language == "en-IN" or matches_script(answer, data.language)):
+                            return {"answer": answer}
+                    raise HTTPException(502, "Sarvam returned an empty or incorrect-language explanation. Retry the explanation.")
+                except HTTPException:
+                    raise
+                except Exception as inner_exc:
+                    if force_platform and getattr(inner_exc, "status_code", None) in (401, 403, 404, 429):
+                        continue
+                    raise
+            raise HTTPException(502, "Sarvam could not prepare the explanation. Please retry.")
         except HTTPException:
             raise
         except Exception as exc:

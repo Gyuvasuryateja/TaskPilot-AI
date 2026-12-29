@@ -120,6 +120,8 @@ _DEFAULT_AGENT_NAME = "taskpilot-cowork-command-center"
 
 def managed_keys_to_try(uid=None, key_resolver=None, prefer_platform=True):
     platform_key = platform_managed_key()
+    if prefer_platform and platform_key:
+        return [platform_key]
     personal_key = ""
     if uid and not uid.startswith("guest_") and key_resolver:
         try:
@@ -127,8 +129,6 @@ def managed_keys_to_try(uid=None, key_resolver=None, prefer_platform=True):
         except HTTPException:
             if not platform_key:
                 raise
-    if prefer_platform and platform_key:
-        return [platform_key] + ([personal_key] if personal_key and personal_key != platform_key else [])
     if personal_key:
         return [personal_key] + ([platform_key] if platform_key and platform_key != personal_key else [])
     if platform_key:
@@ -141,7 +141,11 @@ def managed_request(method, path, body=None, timeout=30, uid=None, key_resolver=
 
     payload = json.dumps(body, ensure_ascii=False).encode("utf-8") if body is not None else None
     last_error = None
-    for index, key in enumerate(keys_to_try):
+    index = 0
+    tried_lazy_personal = False
+    while index < len(keys_to_try):
+        key = keys_to_try[index]
+        index += 1
         headers = {"Authorization": "Bearer " + key, "X-Panja-Origin": "managed_agents", "Accept": "application/json"}
         if payload is not None:
             headers["Content-Type"] = "application/json"
@@ -153,8 +157,18 @@ def managed_request(method, path, body=None, timeout=30, uid=None, key_resolver=
         except HTTPError as error:
             detail = _safe_http_detail(error)
             log.warning("Managed Agents returned %s for %s", detail, path.split("?", 1)[0])
-            if error.code in (401, 403, 404) and index + 1 < len(keys_to_try):
-                continue
+            if error.code in (401, 403, 404, 429):
+                if index < len(keys_to_try):
+                    continue
+                if not tried_lazy_personal and uid and not uid.startswith("guest_") and key_resolver:
+                    tried_lazy_personal = True
+                    try:
+                        extra = (key_resolver(uid) or "").strip()
+                        if extra and extra not in keys_to_try:
+                            keys_to_try.append(extra)
+                            continue
+                    except HTTPException:
+                        pass
             last_error = HTTPException(502, f"Sarvam Managed Agents returned {detail}.")
             break
         except (URLError, TimeoutError, json.JSONDecodeError) as exc:
@@ -226,25 +240,53 @@ def safe_text(value):
     return ""
 
 
-def embed_text(text, prefix, key):
-    if not key:
+def embed_text(text, prefix, key=None, key_resolver=None, uid=None):
+    platform_key = platform_managed_key()
+    keys = [k for k in [platform_key, key] if k]
+    deduped = list(dict.fromkeys(keys))
+    if not deduped and key_resolver and uid and not uid.startswith("guest_"):
+        try:
+            extra = (key_resolver(uid) or "").strip()
+            if extra:
+                deduped.append(extra)
+        except HTTPException:
+            pass
+    if not deduped:
         raise HTTPException(503, "Sarvam Token Factory is not configured on the backend.")
     body = json.dumps({"model": "embeddinggemma-2", "input": [prefix + text], "encoding_format": "float"}).encode()
-    req = Request("https://api.sarvam.ai/v2/embeddings", data=body, headers={
-        "api-subscription-key": key, "Content-Type": "application/json", "Accept": "application/json",
-    }, method="POST")
-    try:
-        with urlopen(req, timeout=30) as response:
-            payload = json.loads(response.read())
-        vector = payload["data"][0]["embedding"]
-        usage = payload.get("usage", {})
-        return vector, int(usage.get("prompt_tokens", 0))
-    except HTTPError as error:
-        log.warning("Token Factory embeddings returned HTTP %s", error.code)
-        raise HTTPException(502, "Token Factory could not index this knowledge item.") from None
-    except (URLError, TimeoutError, KeyError, ValueError, IndexError):
-        log.exception("Token Factory embeddings request failed")
-        raise HTTPException(502, "Could not connect to Token Factory embeddings.") from None
+    index = 0
+    tried_lazy_personal = False
+    while index < len(deduped):
+        active_key = deduped[index]
+        index += 1
+        req = Request("https://api.sarvam.ai/v2/embeddings", data=body, headers={
+            "api-subscription-key": active_key, "Content-Type": "application/json", "Accept": "application/json",
+        }, method="POST")
+        try:
+            with urlopen(req, timeout=20) as response:
+                payload = json.loads(response.read())
+            vector = payload["data"][0]["embedding"]
+            usage = payload.get("usage", {})
+            return vector, int(usage.get("prompt_tokens", 0))
+        except HTTPError as error:
+            if error.code in (401, 403, 404, 429):
+                if index < len(deduped):
+                    continue
+                if not tried_lazy_personal and key_resolver and uid and not uid.startswith("guest_"):
+                    tried_lazy_personal = True
+                    try:
+                        extra = (key_resolver(uid) or "").strip()
+                        if extra and extra not in deduped:
+                            deduped.append(extra)
+                            continue
+                    except HTTPException:
+                        pass
+            log.warning("Token Factory embeddings returned HTTP %s", error.code)
+            raise HTTPException(502, "Token Factory could not index this knowledge item.") from None
+        except (URLError, TimeoutError, KeyError, ValueError, IndexError):
+            log.exception("Token Factory embeddings request failed")
+            raise HTTPException(502, "Could not connect to Token Factory embeddings.") from None
+    raise HTTPException(502, "Token Factory could not index this knowledge item.")
 
 
 def track_embedding(uid, prompt_tokens):
@@ -321,7 +363,7 @@ def create_work_router(user_dep, user_ref, tasks_ref, agent_handler, agent_input
         scored = []
         if knowledge_docs:
             try:
-                query_vector, query_tokens = embed_text(goal, "task: search result | query: ", user_sarvam_key(uid))
+                query_vector, query_tokens = embed_text(goal, "task: search result | query: ", key_resolver=user_sarvam_key, uid=uid)
                 track_embedding(uid, query_tokens)
                 for doc in knowledge_docs:
                     item = doc.to_dict()
@@ -393,9 +435,12 @@ def create_work_router(user_dep, user_ref, tasks_ref, agent_handler, agent_input
             for force_platform in (True, False):
                 try:
                     try:
-                        client = sarvam_client(timeout=90, uid=uid, force_platform=force_platform)
+                        client = sarvam_client(timeout=90, uid=uid, force_platform=force_platform, use_personal=not force_platform)
                     except TypeError:
-                        client = sarvam_client(timeout=90, uid=None if force_platform else uid)
+                        try:
+                            client = sarvam_client(timeout=90, uid=uid, force_platform=force_platform)
+                        except TypeError:
+                            client = sarvam_client(timeout=90, uid=None if force_platform else uid)
                     result = None
                     if hasattr(client.chat, "completions_v2"):
                         try:
@@ -462,7 +507,7 @@ def create_work_router(user_dep, user_ref, tasks_ref, agent_handler, agent_input
                                   "Accept": "text/event-stream", "Content-Type": "application/json", "Idempotency-Key": attempt_msg_id}
                         req = Request(MANAGED_BASE + "/v1/responses", data=encoded_body, headers=header, method="POST")
                         try:
-                            with urlopen(req, timeout=300) as response:
+                            with urlopen(req, timeout=90) as response:
                                 for raw_line in response:
                                     line = raw_line.decode("utf-8", errors="replace").strip()
                                     if not line.startswith("data:"):
@@ -718,7 +763,7 @@ def create_work_router(user_dep, user_ref, tasks_ref, agent_handler, agent_input
 
     @router.post("/work/knowledge")
     def add_knowledge(data: KnowledgeInput, uid=Depends(user_dep)):
-        vector, prompt_tokens = embed_text(data.body, f"title: {data.title.strip()} | text: ", user_sarvam_key(uid))
+        vector, prompt_tokens = embed_text(data.body, f"title: {data.title.strip()} | text: ", key_resolver=user_sarvam_key, uid=uid)
         ref = user_ref(uid).collection("agent_knowledge").document()
         ref.set({"title": data.title.strip(), "body": data.body.strip(), "source": data.source.strip(),
                  "embedding": vector, "embedding_model": "embeddinggemma-2", "created": datetime.now(UTC)})

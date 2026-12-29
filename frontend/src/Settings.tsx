@@ -3,7 +3,7 @@ import { KeyRound, ShieldCheck, Trash2, UserRound } from 'lucide-react'
 import { firebaseUsageUrl, request } from './api'
 import { PushNotificationSettings } from './PushNotificationSettings'
 
-type KeyStatus = { configured: boolean; source: 'personal' | 'platform' | 'none'; masked: string | null; embedding_access: boolean | null }
+type KeyStatus = { configured: boolean; source: 'personal' | 'platform' | 'none'; masked: string | null; embedding_access: boolean | null; personal_saved?: boolean }
 
 type AccountDetails = {
   displayName: string | null
@@ -90,28 +90,31 @@ function SettingsContent({ account, onSignIn }: { account: AccountDetails; onSig
     </section>
     <NotificationSettingsBoundary><PushNotificationSettings /></NotificationSettingsBoundary>
     {account.kind !== 'guest' && <section className="panel key-settings-panel">
-      <div className="panel-head"><div><div className="eyebrow">SARVAM API ACCESS</div><h2><KeyRound size={20} /> Optional personal key</h2></div>
-        <span className={'pill ' + (status?.source === 'personal' ? 'high' : status?.configured ? 'medium' : 'low')}>{statusUnavailable ? 'Unavailable' : !status ? 'Checking' : status.source === 'personal' ? 'Personal key' : status.source === 'platform' ? 'Workspace key' : 'Not configured'}</span>
+      <div className="panel-head"><div><div className="eyebrow">SARVAM API ACCESS</div><h2><KeyRound size={20} /> API access</h2></div>
+        <span className={'pill ' + (status?.configured ? 'medium' : 'low')}>{statusUnavailable ? 'Unavailable' : !status ? 'Checking' : status.source === 'platform' ? 'Ready · Workspace key' : status.source === 'personal' ? 'Personal key' : 'Not configured'}</span>
       </div>
-      <p>AI features run automatically using TaskPilot&apos;s workspace key—no personal key is required. You can optionally save your own Sarvam key below to use your personal plan.</p>
-      <a className="secondary" href="https://indus.sarvam.ai/key-management" target="_blank" rel="noopener noreferrer">Get a Sarvam API key</a>
-      <p>If saved, your key is sent directly to the TaskPilot backend over HTTPS, validated there, encrypted at rest, and never returned to this page.</p>
-      {status?.source === 'personal' && <div className="key-status key-status-ok"><ShieldCheck size={18} /><div><strong>Connected · {status.masked} · EmbeddingGemma 2 access verified</strong><small>Note: Voice Agents access for app <code>Conversatio-8bd4cb55-be30</code> is permissioned separately from EmbeddingGemma 2. If Voice calls return 401/403, the workspace key is used as a fallback when available.</small></div></div>}
-      {status?.source === 'platform' && <div className="key-status key-status-ok"><ShieldCheck size={18} /><div><strong>Using workspace key automatically</strong><small>No personal Sarvam API key is required for AI features.</small></div></div>}
-      {status?.source === 'none' && <div className="key-status">No personal Sarvam API key saved. AI features use the backend&apos;s configured workspace key automatically.</div>}
+      <p>Every AI feature in TaskPilot runs automatically on the built-in workspace Sarvam API key—no personal key or setup is needed.</p>
+      {status?.source === 'platform' && <div className="key-status key-status-ok"><ShieldCheck size={18} /><div><strong>Active · Using workspace key by default</strong><small>{status.personal_saved && status.masked ? `Optional backup key saved (${status.masked}) for fallback if needed.` : 'All chats, research, voice, translation, and study tools are ready to use right away.'}</small></div></div>}
+      {status?.source === 'personal' && <div className="key-status key-status-ok"><ShieldCheck size={18} /><div><strong>Connected · {status.masked} · EmbeddingGemma 2 access verified</strong><small>Used automatically while no workspace key is set on the backend.</small></div></div>}
+      {status?.source === 'none' && <div className="key-status">No workspace Sarvam API key is configured on the backend yet. You can optionally add your own key below.</div>}
       {statusUnavailable && <div className="key-status" role="status">
         <span>Key status could not be loaded. Your account details and notification settings remain available.</span>
         {error.startsWith('Workspace storage quota') && <a href={firebaseUsageUrl} target="_blank" rel="noopener noreferrer">View Firestore usage</a>}
         <button className="text-btn" type="button" onClick={() => void load()}>Retry status</button>
       </div>}
-      <form className="key-entry-form" onSubmit={save}>
-        <label htmlFor="sarvam-api-key">Sarvam API key</label>
-        <input id="sarvam-api-key" type="password" autoComplete="new-password" spellCheck={false} value={key} onChange={e => setKey(e.target.value)} placeholder="Paste your Sarvam API key" />
-        <small>Save checks EmbeddingGemma 2 using a short verification request, which may count toward your Sarvam usage. Other products can have separate access requirements.</small>
-        {message && <div className="success-message" role="status">{message}</div>}{error && <div className="error" role="alert">{error}</div>}
-        <div className="button-row"><button className="primary" disabled={busy || !key.trim()}>{busy ? 'Checking and saving…' : 'Validate and save key'}</button>{status?.source === 'personal' && <button className="secondary" type="button" disabled={busy} onClick={() => void remove()}><Trash2 size={16} /> Remove key</button>}</div>
-      </form>
-      <div className="key-security-note"><ShieldCheck size={17} /><span>Encrypted with a backend-only secret. Your key is scoped to your signed-in TaskPilot account; guest workspaces cannot read it.</span></div>
+      <details style={{ marginTop: 12 }}>
+        <summary style={{ cursor: 'pointer', fontWeight: 600 }}>Optional: add your own Sarvam API key later</summary>
+        <p style={{ marginTop: 10 }}>Only needed if you want a personal backup key saved encrypted to your account.</p>
+        <a className="secondary" href="https://indus.sarvam.ai/key-management" target="_blank" rel="noopener noreferrer">Get a Sarvam API key</a>
+        <form className="key-entry-form" onSubmit={save} style={{ marginTop: 12 }}>
+          <label htmlFor="sarvam-api-key">Sarvam API key</label>
+          <input id="sarvam-api-key" type="password" autoComplete="new-password" spellCheck={false} value={key} onChange={e => setKey(e.target.value)} placeholder="Paste your Sarvam API key" />
+          <small>Validated against EmbeddingGemma 2, encrypted with a backend-only secret, and never returned to this page.</small>
+          {message && <div className="success-message" role="status">{message}</div>}{error && <div className="error" role="alert">{error}</div>}
+          <div className="button-row"><button className="primary" disabled={busy || !key.trim()}>{busy ? 'Checking and saving…' : 'Validate and save key'}</button>{(status?.personal_saved || status?.source === 'personal') && <button className="secondary" type="button" disabled={busy} onClick={() => void remove()}><Trash2 size={16} /> Remove key</button>}</div>
+        </form>
+      </details>
+      <div className="key-security-note"><ShieldCheck size={17} /><span>Your workspace key stays strictly on the server. Optional personal keys are encrypted and scoped to your signed-in account.</span></div>
     </section>}
   </>
 }

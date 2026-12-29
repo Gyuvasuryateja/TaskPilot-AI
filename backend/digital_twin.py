@@ -64,25 +64,36 @@ def _cosine(left, right):
     return dot / (norm_left * norm_right) if norm_left and norm_right else 0.0
 
 
-def _embeddings(texts, key):
-    if not key:
+def _embeddings(texts, keys):
+    key_list = [k for k in (keys if isinstance(keys, (list, tuple)) else [keys]) if k]
+    if not key_list:
         raise HTTPException(503, "Sarvam Token Factory is not configured on the backend.")
     body = json.dumps({"model": "embeddinggemma-2", "input": texts, "encoding_format": "float"}).encode()
-    req = Request("https://api.sarvam.ai/v2/embeddings", data=body, headers={
-        "api-subscription-key": key, "Content-Type": "application/json", "Accept": "application/json",
-    }, method="POST")
-    try:
-        with urlopen(req, timeout=45) as response:
-            payload = json.loads(response.read())
-        vectors = [row["embedding"] for row in sorted(payload.get("data", []), key=lambda row: row.get("index", 0))]
-        if len(vectors) != len(texts):
-            raise ValueError("Token Factory returned an unexpected embedding count.")
-        return vectors, int(payload.get("usage", {}).get("prompt_tokens", 0))
-    except HTTPException:
-        raise
-    except Exception:
-        log.exception("Digital Twin embedding retrieval failed")
-        raise HTTPException(502, "Token Factory could not retrieve similar workload history.") from None
+    last_exc = None
+    for index, key in enumerate(key_list):
+        req = Request("https://api.sarvam.ai/v2/embeddings", data=body, headers={
+            "api-subscription-key": key, "Content-Type": "application/json", "Accept": "application/json",
+        }, method="POST")
+        try:
+            with urlopen(req, timeout=30) as response:
+                payload = json.loads(response.read())
+            vectors = [row["embedding"] for row in sorted(payload.get("data", []), key=lambda row: row.get("index", 0))]
+            if len(vectors) != len(texts):
+                raise ValueError("Token Factory returned an unexpected embedding count.")
+            return vectors, int(payload.get("usage", {}).get("prompt_tokens", 0))
+        except HTTPError as error:
+            last_exc = error
+            if error.code in (401, 403, 404) and index + 1 < len(key_list):
+                continue
+            log.warning("Digital Twin embedding retrieval returned HTTP %s", error.code)
+            raise HTTPException(502, "Token Factory could not retrieve similar workload history.") from None
+        except HTTPException:
+            raise
+        except Exception as exc:
+            last_exc = exc
+            log.exception("Digital Twin embedding retrieval failed")
+            raise HTTPException(502, "Token Factory could not retrieve similar workload history.") from None
+    raise HTTPException(502, "Token Factory could not retrieve similar workload history.") from last_exc
 
 
 def _managed_analysis(uid, user_ref, prompt, user_sarvam_key):
@@ -124,7 +135,7 @@ def _managed_analysis(uid, user_ref, prompt, user_sarvam_key):
             text_parts = []
             specialists = set()
             try:
-                with urlopen(req, timeout=240) as response:
+                with urlopen(req, timeout=60) as response:
                     for raw_line in response:
                         line = raw_line.decode("utf-8", errors="replace").strip()
                         if not line.startswith("data:"):
@@ -279,7 +290,12 @@ def create_digital_twin_router(user_dep, user_ref, tasks_ref, sarvam_client, rec
     @router.post("/digital-twin/simulate")
     def simulate(data: SimulationInput, uid=Depends(user_dep)):
         try:
-            task_rows, focus_rows, schedules = snapshot(uid)
+            root_ref = user_ref(uid)
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                snap_future = pool.submit(snapshot, uid)
+                past_future = pool.submit(lambda: list(root_ref.collection("digital_twin_runs").order_by("created", direction="DESCENDING").limit(50).stream()))
+                task_rows, focus_rows, schedules = snap_future.result()
+                past_runs = past_future.result()
             facts = historical_facts(task_rows, focus_rows)
             tasks_by_id = {task["id"]: task for task in task_rows}
             changes = []
@@ -307,11 +323,11 @@ def create_digital_twin_router(user_dep, user_ref, tasks_ref, sarvam_client, rec
             for item in focus_rows[:25]:
                 if item["created"]:
                     history_docs.append(f"Focus session: {round(item['seconds'] / 60)} minutes; date {item['created']}; linked task {item['task_id'] or 'not linked'}.")
-            past_runs = list(user_ref(uid).collection("digital_twin_runs").order_by("created", direction="DESCENDING").limit(50).stream())
             similar_history = []
             vectors = []
+            embed_keys = managed_keys_to_try(uid=uid, key_resolver=user_sarvam_key, prefer_platform=True)
             vectors, prompt_tokens = _embeddings(["task: digital twin scenario | query: " + scenario_text] +
-                                                  ["task: historical productivity record | text: " + text for text in history_docs], user_sarvam_key(uid))
+                                                  ["task: historical productivity record | text: " + text for text in history_docs], embed_keys)
             for index, text in enumerate(history_docs, start=1):
                 score = _cosine(vectors[0], vectors[index])
                 if score > 0.15:
@@ -326,7 +342,7 @@ def create_digital_twin_router(user_dep, user_ref, tasks_ref, sarvam_client, rec
                         f"Result: {str((old_data.get('analysis') or {}).get('summary', ''))[:700]}"),
                         "source": "prior Digital Twin simulation"})
             similar_history.sort(key=lambda item: item["score"], reverse=True)
-            user_ref(uid).collection("agent_usage").document().set({
+            root_ref.collection("agent_usage").document().set({
                 "model": "embeddinggemma-2", "tokens_input": prompt_tokens, "tokens_output": 0,
                 "latency_ms": 0, "estimated_cost_inr": prompt_tokens * 2 / 1_000_000, "created": datetime.now(UTC),
             })
@@ -352,25 +368,48 @@ def create_digital_twin_router(user_dep, user_ref, tasks_ref, sarvam_client, rec
                 "Return a concise specialist assessment with conflicts, risks, assumptions, and any task IDs that deserve attention.\n\n" +
                 json.dumps(context, ensure_ascii=False)[:32000]
             )
-            managed_text, specialists = _managed_analysis(uid, user_ref, managed_prompt, user_sarvam_key)
+            try:
+                managed_text, specialists = _managed_analysis(uid, user_ref, managed_prompt, user_sarvam_key)
+            except HTTPException as exc:
+                log.warning("Digital Twin Managed Agents unavailable (%s); continuing with direct Sarvam 105B + Prism", exc.detail)
+                managed_text = "Specialist team review was temporarily unavailable; this simulation was generated directly from your workspace records."
+                specialists = []
+
+            def _make_client(force_platform=True, use_personal=False):
+                try:
+                    return sarvam_client(timeout=90, uid=uid, force_platform=force_platform, use_personal=use_personal)
+                except TypeError:
+                    try:
+                        return sarvam_client(timeout=90, uid=uid, force_platform=force_platform)
+                    except TypeError:
+                        return sarvam_client(timeout=90, uid=None if force_platform else uid)
 
             sarvam_started = time.perf_counter()
-            client = sarvam_client(timeout=120, uid=uid)
-            llm = client.chat.completions_v2(
-                model="sarvam-105b", reasoning_effort="low", max_tokens=3000,
-                messages=[
-                    {"role": "system", "content": (
-                        "You are the Sarvam 105B reasoning engine in a personal workload simulator. Use only supplied user data and the Managed Agent specialist assessment. "
-                        "Do not invent task durations, schedules, deadlines, productivity statistics, or guarantees. Keep unsupported estimates explicitly qualitative. "
-                        "Return only valid JSON with keys: summary (string), workload_level (low|moderate|high|unknown), workload_reason (string), "
-                        "comparisons (array of objects with option, outcome, risks array, confidence low|medium|high), recommendations (array of objects with title, reason, task_id nullable, scheduled nullable ISO string, due nullable ISO string), assumptions (array of strings). "
-                        "comparison options must be current, proposed, or proposed_with_buffer. Recommendations may only reference supplied task IDs. "
-                        "For proposed_with_buffer, do not invent a deadline change; describe a buffer recommendation unless a concrete date is justified by supplied records."
-                    )},
-                    {"role": "user", "content": "User scenario and actual records:\n" + json.dumps(context, ensure_ascii=False) +
-                     "\n\nManaged Agent specialist assessment:\n" + managed_text[:12000]},
-                ],
-            )
+            llm = None
+            active_client = None
+            llm_messages = [
+                {"role": "system", "content": (
+                    "You are the Sarvam 105B reasoning engine in a personal workload simulator. Use only supplied user data and the Managed Agent specialist assessment. "
+                    "Do not invent task durations, schedules, deadlines, productivity statistics, or guarantees. Keep unsupported estimates explicitly qualitative. "
+                    "Return only valid JSON with keys: summary (string), workload_level (low|moderate|high|unknown), workload_reason (string), "
+                    "comparisons (array of objects with option, outcome, risks array, confidence low|medium|high), recommendations (array of objects with title, reason, task_id nullable, scheduled nullable ISO string, due nullable ISO string), assumptions (array of strings). "
+                    "comparison options must be current, proposed, or proposed_with_buffer. Recommendations may only reference supplied task IDs. "
+                    "For proposed_with_buffer, do not invent a deadline change; describe a buffer recommendation unless a concrete date is justified by supplied records."
+                )},
+                {"role": "user", "content": "User scenario and actual records:\n" + json.dumps(context, ensure_ascii=False) +
+                 "\n\nManaged Agent specialist assessment:\n" + managed_text[:12000]},
+            ]
+            for force_platform in (True, False):
+                try:
+                    active_client = _make_client(force_platform=force_platform, use_personal=not force_platform)
+                    llm = active_client.chat.completions_v2(
+                        model="sarvam-105b", reasoning_effort="low", max_tokens=3000, messages=llm_messages,
+                    )
+                    break
+                except Exception as exc:
+                    if force_platform and getattr(exc, "status_code", None) in (401, 403, 404, 429):
+                        continue
+                    raise
             elapsed_ms = int((time.perf_counter() - sarvam_started) * 1000)
             usage = getattr(llm, "usage", None)
             input_tokens = int(getattr(usage, "prompt_tokens", 0) or getattr(usage, "input_tokens", 0) or 0)
@@ -417,7 +456,7 @@ def create_digital_twin_router(user_dep, user_ref, tasks_ref, sarvam_client, rec
             } for item in analysis["comparisons"] if isinstance(item, dict) and item.get("option") in {"current", "proposed", "proposed_with_buffer"}]
 
             prism_started = time.perf_counter()
-            prism = client.decisions.create(
+            prism_kwargs = dict(
                 model="sarvam-prism",
                 state={"facts": facts, "scenario": {"weekly_focus_hours": data.weekly_focus_hours, "deadline_changes": changes},
                        "analysis_summary": analysis["summary"], "specialist_assessment": managed_text[:4000]},
@@ -427,6 +466,13 @@ def create_digital_twin_router(user_dep, user_ref, tasks_ref, sarvam_client, rec
                                  "proposed": "Apply the user's proposed weekly hours and deadline changes.",
                                  "proposed_with_buffer": "Use the proposed study hours and preserve a buffer around the identified workload risks."}}},
             )
+            try:
+                prism = active_client.decisions.create(**prism_kwargs)
+            except Exception as exc:
+                if getattr(exc, "status_code", None) in (401, 403, 404, 429):
+                    prism = _make_client(force_platform=False, use_personal=True).decisions.create(**prism_kwargs)
+                else:
+                    raise
             prism_elapsed_ms = int((time.perf_counter() - prism_started) * 1000)
             prism_answer = prism.answers["recommended_option"]
             probabilities = getattr(prism_answer, "probabilities", {}) or {}

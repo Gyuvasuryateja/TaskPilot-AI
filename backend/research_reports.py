@@ -72,9 +72,12 @@ def _fallback_research_report(uid, ref, topic, language, languages, sarvam_clien
     for force_platform in (True, False):
         try:
             try:
-                client = sarvam_client(timeout=90, uid=uid, force_platform=force_platform)
+                client = sarvam_client(timeout=90, uid=uid, force_platform=force_platform, use_personal=not force_platform)
             except TypeError:
-                client = sarvam_client(timeout=90, uid=None if force_platform else uid)
+                try:
+                    client = sarvam_client(timeout=90, uid=uid, force_platform=force_platform)
+                except TypeError:
+                    client = sarvam_client(timeout=90, uid=None if force_platform else uid)
             result = None
             if hasattr(client.chat, "completions_v2"):
                 try:
