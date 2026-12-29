@@ -74,8 +74,31 @@ class ScheduleInput(BaseModel):
     enabled: bool = True
 
 
+def _safe_http_detail(error: HTTPError) -> str:
+    try:
+        raw = error.read().decode("utf-8", errors="replace")[:500]
+        raw = re.sub(r"(?:sk|sarvam|bearer)[-_:\s]+[A-Za-z0-9._-]{8,}", "[redacted]", raw, flags=re.I)
+        try:
+            payload = json.loads(raw)
+            msg = payload.get("detail") or payload.get("message") or (payload.get("error") or {}).get("message") if isinstance(payload, dict) else ""
+            if isinstance(msg, str) and msg.strip():
+                return f"HTTP {error.code}: {msg.strip()[:220]}"
+        except ValueError:
+            pass
+        cleaned = re.sub(r"\s+", " ", raw).strip()
+        if cleaned and not cleaned.startswith("<"):
+            return f"HTTP {error.code}: {cleaned[:180]}"
+    except Exception:
+        pass
+    return f"HTTP {error.code}"
+
+
+def platform_managed_key():
+    return (os.getenv("SARVAM_MANAGED_AGENTS_API_KEY") or os.getenv("SARVAM_API_KEY") or "").strip()
+
+
 def managed_key(uid=None, key_resolver=None):
-    platform_key = (os.getenv("SARVAM_MANAGED_AGENTS_API_KEY") or os.getenv("SARVAM_API_KEY") or "").strip()
+    platform_key = platform_managed_key()
     if uid and not uid.startswith("guest_") and key_resolver:
         try:
             personal = (key_resolver(uid) or "").strip()
@@ -90,25 +113,35 @@ def managed_key(uid=None, key_resolver=None):
 
 
 def managed_request(method, path, body=None, timeout=30, uid=None, key_resolver=None):
-    key = managed_key(uid=uid, key_resolver=key_resolver)
-    headers = {"Authorization": "Bearer " + key, "X-Panja-Origin": "managed_agents", "Accept": "application/json"}
-    payload = None
-    if body is not None:
-        headers["Content-Type"] = "application/json"
-        payload = json.dumps(body, ensure_ascii=False).encode("utf-8")
-    req = Request(MANAGED_BASE + path, data=payload, headers=headers, method=method)
-    try:
-        with urlopen(req, timeout=timeout) as response:
-            raw = response.read()
-            return json.loads(raw) if raw else {}
-    except HTTPError as error:
-        log.warning("Managed Agents returned HTTP %s for %s", error.code, path.split("?", 1)[0])
-        if uid and not uid.startswith("guest_") and error.code in (401, 403):
-            raise HTTPException(error.code, "Your personal Sarvam API key was rejected or does not have Managed Agents access.") from None
-        raise HTTPException(502, "Sarvam Managed Agents could not complete the request.") from None
-    except (URLError, TimeoutError, json.JSONDecodeError):
-        log.exception("Managed Agents request failed for %s", path.split("?", 1)[0])
-        raise HTTPException(502, "Could not connect to Sarvam Managed Agents.") from None
+    primary_key = managed_key(uid=uid, key_resolver=key_resolver)
+    fallback_key = platform_managed_key()
+    keys_to_try = [primary_key]
+    if fallback_key and fallback_key != primary_key:
+        keys_to_try.append(fallback_key)
+
+    payload = json.dumps(body, ensure_ascii=False).encode("utf-8") if body is not None else None
+    last_error = None
+    for index, key in enumerate(keys_to_try):
+        headers = {"Authorization": "Bearer " + key, "X-Panja-Origin": "managed_agents", "Accept": "application/json"}
+        if payload is not None:
+            headers["Content-Type"] = "application/json"
+        req = Request(MANAGED_BASE + path, data=payload, headers=headers, method=method)
+        try:
+            with urlopen(req, timeout=timeout) as response:
+                raw = response.read()
+                return json.loads(raw) if raw else {}
+        except HTTPError as error:
+            detail = _safe_http_detail(error)
+            log.warning("Managed Agents returned %s for %s", detail, path.split("?", 1)[0])
+            if error.code in (401, 403) and index + 1 < len(keys_to_try):
+                continue
+            last_error = HTTPException(502, f"Sarvam Managed Agents returned {detail}.")
+            break
+        except (URLError, TimeoutError, json.JSONDecodeError) as exc:
+            log.exception("Managed Agents request failed for %s (%s)", path.split("?", 1)[0], type(exc).__name__)
+            last_error = HTTPException(502, f"Could not connect to Sarvam Managed Agents ({type(exc).__name__}).")
+            break
+    raise last_error or HTTPException(502, "Sarvam Managed Agents could not complete the request.")
 
 
 def safe_text(value):
@@ -158,7 +191,7 @@ def work_event(run_ref, kind, summary, details=None):
     run_ref.collection("events").document().set(item)
 
 
-def create_work_router(user_dep, user_ref, tasks_ref, agent_handler, agent_input_type, language_names, user_sarvam_key):
+def create_work_router(user_dep, user_ref, tasks_ref, agent_handler, agent_input_type, language_names, user_sarvam_key, sarvam_client=None):
     router = APIRouter()
 
     def configured_agent_id():
@@ -201,8 +234,6 @@ def create_work_router(user_dep, user_ref, tasks_ref, agent_handler, agent_input
 
     @router.post("/work/stream")
     def stream_plan(data: WorkPlanInput, uid=Depends(user_dep)):
-        active_managed_key = managed_key(uid=uid, key_resolver=user_sarvam_key)
-        configured_agent_id()
         goal = data.goal.strip()
         if not goal:
             raise HTTPException(422, "Describe the outcome you want to reach.")
@@ -216,17 +247,20 @@ def create_work_router(user_dep, user_ref, tasks_ref, agent_handler, agent_input
         knowledge_docs = list(user_ref(uid).collection("agent_knowledge").limit(40).stream())
         scored = []
         if knowledge_docs:
-            query_vector, query_tokens = embed_text(goal, "task: search result | query: ", user_sarvam_key(uid))
-            track_embedding(uid, query_tokens)
-            for doc in knowledge_docs:
-                item = doc.to_dict()
-                vector = item.get("embedding") or []
-                if len(vector) == len(query_vector):
-                    score = sum(float(a) * float(b) for a, b in zip(query_vector, vector))
-                else:
-                    score = 0.0
-                if score > 0:
-                    scored.append((score, item))
+            try:
+                query_vector, query_tokens = embed_text(goal, "task: search result | query: ", user_sarvam_key(uid))
+                track_embedding(uid, query_tokens)
+                for doc in knowledge_docs:
+                    item = doc.to_dict()
+                    vector = item.get("embedding") or []
+                    if len(vector) == len(query_vector):
+                        score = sum(float(a) * float(b) for a, b in zip(query_vector, vector))
+                    else:
+                        score = 0.0
+                    if score > 0:
+                        scored.append((score, item))
+            except HTTPException:
+                log.warning("Skipping knowledge vector lookup after embedding failure")
         selected = [item for _, item in sorted(scored, key=lambda pair: pair[0], reverse=True)[:5]]
         goal_words = set(re.findall(r"[\w-]{3,}", goal.casefold()))
         ranked_skills = []
@@ -246,12 +280,24 @@ def create_work_router(user_dep, user_ref, tasks_ref, agent_handler, agent_input
             f"Retrieved user knowledge:\n{knowledge_text or '(no matching saved notes)'}\n\n"
             f"Outcome to plan:\n{goal}"
         )
-        _, conversation_id = current_session(uid)
+
+        active_managed_key = None
+        agent_id_value = None
+        conversation_id = None
+        managed_error_msg = ""
+        try:
+            active_managed_key = managed_key(uid=uid, key_resolver=user_sarvam_key)
+            agent_id_value = configured_agent_id()
+            _, conversation_id = current_session(uid)
+        except HTTPException as exc:
+            managed_error_msg = str(exc.detail)
+            log.warning("Managed Agents unavailable for /work/stream (%s); using sarvam-105b fallback", managed_error_msg)
+
         runs = user_ref(uid).collection("agent_runs")
         run_ref = runs.document()
         run_ref.set({
             "goal": goal, "status": "planning", "specialist": data.specialist,
-            "session_id": conversation_id, "agent_id": configured_agent_id(),
+            "session_id": conversation_id, "agent_id": agent_id_value or "sarvam-105b-fallback",
             "timezone": data.timezone, "response_language": data.response_language,
             "created": datetime.now(UTC), "model": "sarvam-105b", "task_ids": [], "reply": "",
             "attempts": 1, "tokens_input": 0, "tokens_output": 0, "estimated_cost_inr": 0.0,
@@ -260,103 +306,162 @@ def create_work_router(user_dep, user_ref, tasks_ref, agent_handler, agent_input
         message_id = str(uuid.uuid4())
         request_body = {
             "id": conversation_id,
-            "agentId": configured_agent_id(),
+            "agentId": agent_id_value,
             "stream": True,
             "message": {"id": message_id, "role": "user", "parts": [{"type": "text", "text": prompt}]},
-        }
+        } if conversation_id and agent_id_value else None
+
+        def run_direct_fallback(reason: str):
+            if not sarvam_client:
+                return None, 0, 0, reason or "Sarvam API is not configured on the backend."
+            target_lang = language_names.get(data.response_language, "the user's language")
+            sys_prompt = (
+                "You are TaskPilot's lead execution planner. Produce a clear, actionable step-by-step execution plan "
+                "with phases, concrete tasks, priorities, suggested timelines, and key risks. "
+                f"Focus perspective: {data.specialist}. Reply in {target_lang}. "
+                "Keep formatting clean with concise markdown headings and bullet lists."
+            )
+            last_exc = None
+            for force_platform in (False, True):
+                try:
+                    client = sarvam_client(timeout=90, uid=uid, force_platform=force_platform) if force_platform else sarvam_client(timeout=90, uid=uid)
+                    result = client.chat.completions_v2(
+                        model="sarvam-105b",
+                        max_tokens=2200,
+                        reasoning_effort="low",
+                        messages=[{"role": "system", "content": sys_prompt}, {"role": "user", "content": prompt}],
+                    )
+                    text = (result.choices[0].message.content or "").strip()
+                    if not text:
+                        raise ValueError("Empty completion from sarvam-105b")
+                    usage = getattr(result, "usage", None)
+                    t_in = int(getattr(usage, "prompt_tokens", 0) or getattr(usage, "input_tokens", 0) or 0)
+                    t_out = int(getattr(usage, "completion_tokens", 0) or getattr(usage, "output_tokens", 0) or 0)
+                    return text, t_in, t_out, ""
+                except TypeError:
+                    try:
+                        client = sarvam_client(timeout=90, uid=None if force_platform else uid)
+                        result = client.chat.completions_v2(
+                            model="sarvam-105b",
+                            max_tokens=2200,
+                            messages=[{"role": "system", "content": sys_prompt}, {"role": "user", "content": prompt}],
+                        )
+                        text = (result.choices[0].message.content or "").strip()
+                        if text:
+                            usage = getattr(result, "usage", None)
+                            t_in = int(getattr(usage, "prompt_tokens", 0) or getattr(usage, "input_tokens", 0) or 0)
+                            t_out = int(getattr(usage, "completion_tokens", 0) or getattr(usage, "output_tokens", 0) or 0)
+                            return text, t_in, t_out, ""
+                    except Exception as inner_exc:
+                        last_exc = inner_exc
+                except Exception as exc:
+                    last_exc = exc
+                    log.warning("Direct execution plan fallback attempt failed (%s)", type(exc).__name__)
+            return None, 0, 0, f"{reason or 'Managed Agents unavailable'} (Direct model fallback failed: {type(last_exc).__name__ if last_exc else 'unknown'})"
 
         def events():
             started_at = time.perf_counter()
             final_text = []
             delegation_calls = {}
             token_input = token_output = 0
-            header = {"Authorization": "Bearer " + active_managed_key, "X-Panja-Origin": "managed_agents",
-                      "Accept": "text/event-stream", "Content-Type": "application/json", "Idempotency-Key": message_id}
-            req = Request(MANAGED_BASE + "/v1/responses", data=json.dumps(request_body, ensure_ascii=False).encode(), headers=header, method="POST")
-            try:
-                yield "data: " + json.dumps({"type": "taskpilot.run", "run_id": run_ref.id}) + "\n\n"
-                with urlopen(req, timeout=300) as response:
-                    for raw_line in response:
-                        line = raw_line.decode("utf-8", errors="replace").strip()
-                        if not line.startswith("data:"):
-                            continue
-                        raw = line[5:].strip()
-                        if not raw or raw == "[DONE]":
-                            continue
-                        try:
-                            event = json.loads(raw)
-                        except ValueError:
-                            continue
-                        kind = str(event.get("type", "event"))
-                        if kind in {"text-delta", "text_delta"}:
-                            fragment = safe_text(event.get("delta") or event.get("text"))
-                            if fragment:
-                                final_text.append(fragment)
-                        if kind == "tool-input-available" and event.get("toolName") == "delegate_task":
-                            info = event.get("input") if isinstance(event.get("input"), dict) else {}
-                            call_id = str(event.get("toolCallId", ""))
-                            agent_name = str(info.get("agent", "specialist"))[:80]
-                            delegation_calls[call_id] = agent_name
-                            work_event(run_ref, "specialist_started", f"Delegated to {agent_name}.", {
-                                "agent": agent_name, "title": str(info.get("title", ""))[:120],
-                            })
-                        elif kind == "tool-output-available" and str(event.get("toolCallId", "")) in delegation_calls:
-                            output = event.get("output") if isinstance(event.get("output"), dict) else {}
-                            work_event(run_ref, "specialist_finished", f"{delegation_calls[str(event.get('toolCallId', ''))]} returned a result.", {
-                                "status": str(output.get("status", "returned"))[:40],
-                                "summary": str(output.get("summary", ""))[:250],
-                            })
-                        elif kind == "data-subagent-event":
-                            details = event.get("data") if isinstance(event.get("data"), dict) else {}
-                            specialist = str(details.get("subagentName") or details.get("delegationId") or "specialist")[:80]
-                            work_event(run_ref, kind, f"{specialist} activity updated.", {
-                                "agent": specialist, "activity": str(details.get("subagentEventType", ""))[:80],
-                            })
-                        elif kind == "data-subagent-folded":
-                            details = event.get("data") if isinstance(event.get("data"), dict) else {}
-                            work_event(run_ref, "specialist_result", f"{str(details.get('label', 'Specialist'))[:80]} finished.", {
-                                "status": str(details.get("status", "finished"))[:40],
-                            })
-                        elif kind == "data-turn-limit":
-                            details = event.get("data") if isinstance(event.get("data"), dict) else {}
-                            work_event(run_ref, "turn_limit", "The Managed Agent reached a configured turn limit.", {
-                                "kind": str(details.get("kind", "unknown"))[:40], "limit": details.get("limit"),
-                            })
-                        if kind == "finish":
-                            metadata = event.get("messageMetadata") or event.get("message_metadata") or {}
-                            usage = metadata.get("usage") or event.get("usage") or {}
-                            token_input = int(usage.get("input_tokens") or usage.get("prompt_tokens") or 0)
-                            token_output = int(usage.get("output_tokens") or usage.get("completion_tokens") or 0)
-                        yield "data: " + json.dumps({"type": "sarvam.event", "event": event}, ensure_ascii=False) + "\n\n"
-                reply = "".join(final_text).strip()
-                latest = run_ref.get().to_dict() or {}
-                if latest.get("status") == "cancelled":
-                    yield "data: " + json.dumps({"type": "taskpilot.cancelled", "run_id": run_ref.id}) + "\n\n"
+            yield "data: " + json.dumps({"type": "taskpilot.run", "run_id": run_ref.id}) + "\n\n"
+
+            managed_failure = managed_error_msg
+            if request_body and active_managed_key:
+                header = {"Authorization": "Bearer " + active_managed_key, "X-Panja-Origin": "managed_agents",
+                          "Accept": "text/event-stream", "Content-Type": "application/json", "Idempotency-Key": message_id}
+                req = Request(MANAGED_BASE + "/v1/responses", data=json.dumps(request_body, ensure_ascii=False).encode(), headers=header, method="POST")
+                try:
+                    with urlopen(req, timeout=300) as response:
+                        for raw_line in response:
+                            line = raw_line.decode("utf-8", errors="replace").strip()
+                            if not line.startswith("data:"):
+                                continue
+                            raw = line[5:].strip()
+                            if not raw or raw == "[DONE]":
+                                continue
+                            try:
+                                event = json.loads(raw)
+                            except ValueError:
+                                continue
+                            kind = str(event.get("type", "event"))
+                            if kind in {"text-delta", "text_delta"}:
+                                fragment = safe_text(event.get("delta") or event.get("text"))
+                                if fragment:
+                                    final_text.append(fragment)
+                            if kind == "tool-input-available" and event.get("toolName") == "delegate_task":
+                                info = event.get("input") if isinstance(event.get("input"), dict) else {}
+                                call_id = str(event.get("toolCallId", ""))
+                                agent_name = str(info.get("agent", "specialist"))[:80]
+                                delegation_calls[call_id] = agent_name
+                                work_event(run_ref, "specialist_started", f"Delegated to {agent_name}.", {
+                                    "agent": agent_name, "title": str(info.get("title", ""))[:120],
+                                })
+                            elif kind == "tool-output-available" and str(event.get("toolCallId", "")) in delegation_calls:
+                                output = event.get("output") if isinstance(event.get("output"), dict) else {}
+                                work_event(run_ref, "specialist_finished", f"{delegation_calls[str(event.get('toolCallId', ''))]} returned a result.", {
+                                    "status": str(output.get("status", "returned"))[:40],
+                                    "summary": str(output.get("summary", ""))[:250],
+                                })
+                            elif kind == "data-subagent-event":
+                                details = event.get("data") if isinstance(event.get("data"), dict) else {}
+                                specialist = str(details.get("subagentName") or details.get("delegationId") or "specialist")[:80]
+                                work_event(run_ref, kind, f"{specialist} activity updated.", {
+                                    "agent": specialist, "activity": str(details.get("subagentEventType", ""))[:80],
+                                })
+                            elif kind == "data-subagent-folded":
+                                details = event.get("data") if isinstance(event.get("data"), dict) else {}
+                                work_event(run_ref, "specialist_result", f"{str(details.get('label', 'Specialist'))[:80]} finished.", {
+                                    "status": str(details.get("status", "finished"))[:40],
+                                })
+                            elif kind == "data-turn-limit":
+                                details = event.get("data") if isinstance(event.get("data"), dict) else {}
+                                work_event(run_ref, "turn_limit", "The Managed Agent reached a configured turn limit.", {
+                                    "kind": str(details.get("kind", "unknown"))[:40], "limit": details.get("limit"),
+                                })
+                            if kind == "finish":
+                                metadata = event.get("messageMetadata") or event.get("message_metadata") or {}
+                                usage = metadata.get("usage") or event.get("usage") or {}
+                                token_input = int(usage.get("input_tokens") or usage.get("prompt_tokens") or 0)
+                                token_output = int(usage.get("output_tokens") or usage.get("completion_tokens") or 0)
+                            yield "data: " + json.dumps({"type": "sarvam.event", "event": event}, ensure_ascii=False) + "\n\n"
+                except HTTPError as error:
+                    detail = _safe_http_detail(error)
+                    log.warning("Managed Agent stream returned %s; attempting direct fallback", detail)
+                    managed_failure = f"Sarvam Managed Agents returned {detail}."
+                except (URLError, TimeoutError, ValueError) as exc:
+                    log.exception("Managed Agent stream failed (%s); attempting direct fallback", type(exc).__name__)
+                    managed_failure = f"Could not connect to Sarvam Managed Agents ({type(exc).__name__})."
+
+            reply = "".join(final_text).strip()
+            if not reply and managed_failure:
+                work_event(run_ref, "fallback_started", "Switching to direct Sarvam 105B planner.")
+                fallback_reply, fb_in, fb_out, fb_err = run_direct_fallback(managed_failure)
+                if fallback_reply:
+                    reply = fallback_reply + "\n\n---\n*Generated with Sarvam 105B directly because Managed Agents was temporarily unavailable.*"
+                    token_input += fb_in
+                    token_output += fb_out
+                    yield "data: " + json.dumps({"type": "sarvam.event", "event": {"type": "text-delta", "delta": reply}}, ensure_ascii=False) + "\n\n"
+                else:
+                    msg = fb_err or managed_failure
+                    run_ref.update({"status": "failed", "error": msg})
+                    work_event(run_ref, "run_failed", "The agent could not finish this plan.")
+                    yield "data: " + json.dumps({"type": "taskpilot.error", "run_id": run_ref.id, "message": msg}) + "\n\n"
                     return
-                latency_ms = int((time.perf_counter() - started_at) * 1000)
-                estimated_cost = (token_input * WORK_MODELS["sarvam-105b"]["input_inr"] +
-                                  token_output * WORK_MODELS["sarvam-105b"]["output_inr"]) / 1_000_000
-                run_ref.update({"status": "awaiting_approval", "reply": reply, "tokens_input": token_input,
-                                "tokens_output": token_output, "latency_ms": latency_ms,
-                                "estimated_cost_inr": estimated_cost, "completed": datetime.now(UTC)})
-                work_event(run_ref, "plan_ready", "The plan is ready for review.", {"characters": len(reply)})
-                yield "data: " + json.dumps({"type": "taskpilot.done", "run_id": run_ref.id,
-                                               "status": "awaiting_approval", "reply": reply}, ensure_ascii=False) + "\n\n"
-            except HTTPError as error:
-                log.warning("Managed Agent stream returned HTTP %s", error.code)
-                msg = ("Your personal Sarvam API key was rejected or does not have Managed Agents access."
-                       if not uid.startswith("guest_") and error.code in (401, 403)
-                       else "Sarvam Managed Agents could not complete the plan.")
-                run_ref.update({"status": "failed", "error": msg})
-                work_event(run_ref, "run_failed", "The agent could not finish this plan.")
-                yield "data: " + json.dumps({"type": "taskpilot.error", "run_id": run_ref.id,
-                                               "message": msg}) + "\n\n"
-            except (URLError, TimeoutError, ValueError):
-                log.exception("Managed Agent stream failed")
-                run_ref.update({"status": "failed", "error": "Could not connect to Sarvam Managed Agents."})
-                work_event(run_ref, "run_failed", "The agent connection failed.")
-                yield "data: " + json.dumps({"type": "taskpilot.error", "run_id": run_ref.id,
-                                               "message": "Could not connect to Sarvam Managed Agents."}) + "\n\n"
+
+            latest = run_ref.get().to_dict() or {}
+            if latest.get("status") == "cancelled":
+                yield "data: " + json.dumps({"type": "taskpilot.cancelled", "run_id": run_ref.id}) + "\n\n"
+                return
+            latency_ms = int((time.perf_counter() - started_at) * 1000)
+            estimated_cost = (token_input * WORK_MODELS["sarvam-105b"]["input_inr"] +
+                              token_output * WORK_MODELS["sarvam-105b"]["output_inr"]) / 1_000_000
+            run_ref.update({"status": "awaiting_approval", "reply": reply, "tokens_input": token_input,
+                            "tokens_output": token_output, "latency_ms": latency_ms,
+                            "estimated_cost_inr": estimated_cost, "completed": datetime.now(UTC)})
+            work_event(run_ref, "plan_ready", "The plan is ready for review.", {"characters": len(reply)})
+            yield "data: " + json.dumps({"type": "taskpilot.done", "run_id": run_ref.id,
+                                           "status": "awaiting_approval", "reply": reply}, ensure_ascii=False) + "\n\n"
 
         return StreamingResponse(events(), media_type="text/event-stream", headers={
             "Cache-Control": "no-cache, no-transform", "X-Accel-Buffering": "no",

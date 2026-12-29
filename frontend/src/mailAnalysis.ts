@@ -73,9 +73,18 @@ export class GmailAuthError extends Error {
 }
 
 export class GmailScopeError extends Error {
-  constructor(message: string) {
+  isApiDisabled: boolean
+  projectRef: string
+  activationUrl: string
+  constructor(
+    message: string,
+    options?: { isApiDisabled?: boolean; projectRef?: string; activationUrl?: string },
+  ) {
     super(message)
     this.name = 'GmailScopeError'
+    this.isApiDisabled = Boolean(options?.isApiDisabled)
+    this.projectRef = options?.projectRef || ''
+    this.activationUrl = options?.activationUrl || ''
   }
 }
 
@@ -495,37 +504,71 @@ async function fetchWithRetry(url: string, accessToken: string): Promise<Respons
   return res
 }
 
-async function parseGmail403Message(res: Response): Promise<string> {
+async function parseGmail403Message(res: Response): Promise<{
+  message: string
+  isApiDisabled: boolean
+  projectRef: string
+  activationUrl: string
+}> {
   let reason = ''
   let apiMessage = ''
+  let projectRef = ''
+  let activationUrl = ''
   try {
     const payload = (await res.json()) as {
       error?: {
         message?: string
         errors?: Array<{ reason?: string }>
-        details?: Array<{ reason?: string }>
+        details?: Array<{ reason?: string; metadata?: { consumer?: string; activationUrl?: string } }>
       }
     }
     apiMessage = String(payload?.error?.message || '')
-    reason = String(payload?.error?.details?.[0]?.reason || payload?.error?.errors?.[0]?.reason || '')
+    const detail = payload?.error?.details?.find(d => d?.reason || d?.metadata?.activationUrl || d?.metadata?.consumer)
+    reason = String(detail?.reason || payload?.error?.errors?.[0]?.reason || '')
+    const rawActivation = String(detail?.metadata?.activationUrl || '')
+    if (rawActivation && /^https:\/\/console\.(cloud|developers)\.google\.com\//i.test(rawActivation)) {
+      activationUrl = rawActivation
+    }
+    const consumer = String(detail?.metadata?.consumer || '')
+    const fromConsumer = consumer.match(/projects\/([A-Za-z0-9_-]+)/)?.[1]
+    const fromMsg = apiMessage.match(/project\s+([A-Za-z0-9_-]+)/i)?.[1]
+    const fromUrl = apiMessage.match(/https:\/\/console\.(?:cloud|developers)\.google\.com\/apis\/api\/gmail\.googleapis\.com[^\s"']*/i)?.[0]
+    if (!activationUrl && fromUrl) activationUrl = fromUrl.replace(/[.,;)]+$/, '')
+    projectRef = fromConsumer || fromMsg || ''
   } catch { /* fall through to generic message */ }
   if (
     reason === 'SERVICE_DISABLED' ||
     reason === 'accessNotConfigured' ||
     /has not been used in project|API has not been enabled/i.test(apiMessage)
   ) {
-    return 'Gmail API is not enabled in your Google Cloud project yet. Enable the Gmail API in Google Cloud Console (APIs & Services → Library → Gmail API) and try again.'
+    const suffix = projectRef ? ` (project ${projectRef})` : ''
+    return {
+      message: `Gmail API is disabled in Google Cloud${suffix}. Click "Enable Gmail API" below, turn it on, wait ~1 minute, then click Connect Gmail again.`,
+      isApiDisabled: true,
+      projectRef,
+      activationUrl: activationUrl || (projectRef ? `https://console.cloud.google.com/apis/library/gmail.googleapis.com?project=${encodeURIComponent(projectRef)}` : ''),
+    }
   }
   if (
     reason === 'ACCESS_TOKEN_SCOPE_INSUFFICIENT' ||
     reason === 'insufficientPermissions' ||
     /insufficient authentication scopes/i.test(apiMessage)
   ) {
-    return 'Gmail read-only permission was not included on your Google sign-in token. Click Reconnect Gmail and check the box to allow viewing your Gmail messages.'
+    return {
+      message: 'Gmail read-only permission was not included on your Google sign-in token. Click Reconnect Gmail and tick the checkbox to allow viewing your Gmail messages.',
+      isApiDisabled: false,
+      projectRef,
+      activationUrl,
+    }
   }
-  return apiMessage
-    ? `Gmail refused access (403): ${apiMessage}`
-    : 'Gmail read permission is required. Verify that the Gmail API is enabled and that you checked the Gmail permission box when signing in.'
+  return {
+    message: apiMessage
+      ? `Gmail refused access (403): ${apiMessage}`
+      : 'Gmail read permission is required. Verify that the Gmail API is enabled and that you checked the Gmail permission box when signing in.',
+    isApiDisabled: false,
+    projectRef,
+    activationUrl,
+  }
 }
 
 export async function scanGmailInbox(
@@ -542,7 +585,10 @@ export async function scanGmailInbox(
 
   const listRes = await fetchWithRetry(`${GMAIL_API}/messages?${listParams.toString()}`, accessToken)
   if (listRes.status === 401) throw new GmailAuthError()
-  if (listRes.status === 403) throw new GmailScopeError(await parseGmail403Message(listRes))
+  if (listRes.status === 403) {
+    const info = await parseGmail403Message(listRes)
+    throw new GmailScopeError(info.message, info)
+  }
   if (listRes.status === 429) {
     throw new Error('Gmail rate limit reached. Wait a moment and click Refresh.')
   }
@@ -565,7 +611,10 @@ export async function scanGmailInbox(
       batch.map(async id => {
         const res = await fetchWithRetry(`${GMAIL_API}/messages/${encodeURIComponent(id)}?format=full`, accessToken)
         if (res.status === 401) throw new GmailAuthError()
-        if (res.status === 403) throw new GmailScopeError(await parseGmail403Message(res))
+        if (res.status === 403) {
+          const info = await parseGmail403Message(res)
+          throw new GmailScopeError(info.message, info)
+        }
         if (!res.ok) return null
         const detail = (await res.json()) as GmailMessageResponse
         return analyzeMessage(detail)
@@ -598,6 +647,77 @@ export async function fetchAndAnalyzeEmails(
 ): Promise<AnalyzedEmail[]> {
   const result = await scanGmailInbox(accessToken, preset, maxResults)
   return result.emails
+}
+
+function utf8ToBase64Url(input: string): string {
+  const bytes = new TextEncoder().encode(input)
+  let binary = ''
+  for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i])
+  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+}
+
+/**
+ * Parses a pasted email or raw .eml file and analyzes it with the exact same
+ * phishing, authentication, urgency, link, and deadline engine used for Gmail.
+ */
+export function parseRawEmailText(rawText: string, fileName?: string): AnalyzedEmail {
+  const normalized = rawText.replace(/\r\n/g, '\n').trim()
+  const splitIdx = normalized.search(/\n\n/)
+  let headerBlock = ''
+  let bodyBlock = normalized
+  const hasHeaderLines = /^(?:from|to|subject|date|reply-to|return-path|authentication-results|received):/im.test(
+    splitIdx > 0 ? normalized.slice(0, splitIdx) : normalized.slice(0, 600),
+  )
+  if (hasHeaderLines && splitIdx > 0) {
+    headerBlock = normalized.slice(0, splitIdx)
+    bodyBlock = normalized.slice(splitIdx + 2).trim()
+  } else if (hasHeaderLines) {
+    headerBlock = normalized
+    bodyBlock = ''
+  }
+
+  const headers: GmailHeader[] = []
+  let lastHeader: GmailHeader | null = null
+  for (const line of headerBlock.split('\n')) {
+    if (/^[ \t]+/.test(line) && lastHeader) {
+      lastHeader.value = `${lastHeader.value || ''} ${line.trim()}`.trim()
+      continue
+    }
+    const colon = line.indexOf(':')
+    if (colon > 0) {
+      const name = line.slice(0, colon).trim()
+      const value = line.slice(colon + 1).trim()
+      lastHeader = { name, value }
+      headers.push(lastHeader)
+    }
+  }
+
+  if (!headers.some(h => h.name?.toLowerCase() === 'subject')) {
+    const firstLine = (bodyBlock.split('\n')[0] || fileName || 'Pasted email').trim().slice(0, 120)
+    headers.push({ name: 'Subject', value: firstLine || 'Pasted email' })
+  }
+  if (!headers.some(h => h.name?.toLowerCase() === 'from')) {
+    const inlineFrom = bodyBlock.match(/^from:\s*(.+)$/im)?.[1]?.trim()
+    headers.push({ name: 'From', value: inlineFrom || 'Unknown sender <unknown@local.invalid>' })
+  }
+  const dateHeader = getHeader(headers, 'Date')
+  const parsedDate = dateHeader ? Date.parse(dateHeader) : Number.NaN
+  const internalDate = Number.isFinite(parsedDate) ? String(parsedDate) : String(Date.now())
+
+  const isHtml = /<(?:html|body|div|p|table|a)\b/i.test(bodyBlock)
+  const msg: GmailMessageResponse = {
+    id: `manual_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+    threadId: `manual_${Date.now()}`,
+    labelIds: ['UNREAD'],
+    snippet: stripHtmlToText(bodyBlock).slice(0, 220),
+    internalDate,
+    payload: {
+      mimeType: isHtml ? 'text/html' : 'text/plain',
+      headers,
+      body: { data: utf8ToBase64Url(bodyBlock || rawText) },
+    },
+  }
+  return analyzeMessage(msg)
 }
 
 export function summarizeEmails(emails: AnalyzedEmail[]): MailDashboardSummary {

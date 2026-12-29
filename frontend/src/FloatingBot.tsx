@@ -318,7 +318,7 @@ export function FloatingBot({
     }
     const onVoiceIdleTimeout = () => {
       setVoiceSessionActive(false)
-      setVoiceIdleNotice('Voice session ended after 15 seconds without activity. Start again when you are ready.')
+      setVoiceIdleNotice('Voice session ended after 30 seconds without activity. Start again when you are ready.')
       setTab('voice')
       setOpen(true)
     }
@@ -950,7 +950,7 @@ export function FloatingBot({
 
           {tab === 'voice' && mode === 'workspace' && <div className="tp-voice-agent-shortcut">
             <strong>Live voice agent{accessMode === 'guest' && typeof guestSecondsLeft === 'number' ? ` · ${Math.floor(guestSecondsLeft / 60)}:${String(guestSecondsLeft % 60).padStart(2, '0')} left` : ''}</strong>
-            <p>{voiceSessionActive ? 'Listening live. Say "create a task…", "schedule… tomorrow at 5 PM", or "end session" anytime.' : voiceCaptureLocked ? 'Connecting to TaskPilot voice. Your conversation will stay here.' : 'Start a voice session when ready. Say "create a task…", "schedule…", or "end session".'}</p>
+            <p>{voiceSessionActive ? 'Listening live — tasks are created immediately. Say "Schedule team call tomorrow at 5 PM", "Remind me to study in 30 minutes", or "end session".' : voiceCaptureLocked ? 'Connecting to TaskPilot voice. Your conversation will stay here.' : 'Start a voice session to schedule tasks instantly by voice (e.g. "Schedule study tomorrow at 5 PM").'}</p>
             {voiceError && <div className="tp-voice-agent-error" role="alert">{voiceError}</div>}
             {voiceIdleNotice && <div className="tp-voice-agent-status" role="status">{voiceIdleNotice}</div>}
             {liveVoiceLines.length > 0 && <div className="tp-bot-live-transcript" aria-label="Live voice conversation" aria-live="polite">

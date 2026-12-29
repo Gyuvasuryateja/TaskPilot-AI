@@ -102,7 +102,8 @@ export async function connectGmail(): Promise<{ user: User; accessToken: string 
       if (
         code === 'auth/user-mismatch' ||
         code === 'auth/user-token-expired' ||
-        code === 'auth/invalid-user-token'
+        code === 'auth/invalid-user-token' ||
+        code === 'auth/requires-recent-login'
       ) {
         result = await signInWithPopup(auth, provider)
       } else {

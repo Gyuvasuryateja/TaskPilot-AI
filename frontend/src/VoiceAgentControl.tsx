@@ -3,6 +3,8 @@ import { AgentState, ConversationAgent, InteractionType, type InteractionConfig,
 import { getActorHeaders, voiceAgentProxyBase } from './api'
 import { MobileVoiceAudio } from './MobileVoiceAudio'
 
+import { isExplicitScheduleIntent, isVoiceTaskIntent } from './voiceScheduleParser'
+
 const voiceApp = {
   orgId: '01a2a7e5-dd83-7367-8c42-d9c358224923',
   workspaceId: '01a2a7e5-dd88-7257-91ea-1bc1fc391f07',
@@ -20,10 +22,6 @@ const stateLabel: Record<AgentState, string> = {
 
 const endSessionRequest = /\b(?:end|stop|close|finish|exit|quit)\s+(?:the\s+|this\s+|my\s+)?(?:voice\s+)?(?:session|call|chat|conversation)\b|\b(?:hang\s+up|stop\s+listening|stop\s+talking|good\s?bye|bye\s+bye)\b|సెషన్\s*(?:ఆపు|ముగించు|బంధ్|ఆపండి|ముగించండి)|सेशन\s*(?:बंद|खत्म|समाप्त|रोको|रोकें)|சேசன்|அமர்வை\s*(?:நிறுத்து|முடி)|সেশন\s*(?:বন্ধ|শেষ)|સત્ર\s*(?:બંધ|સમાપ્ત)|ಸೆಷನ್\s*(?:ನಿಲ್ಲಿಸಿ|ಮುಗಿಸಿ)|സെഷൻ\s*(?:നിർത്തൂ|അവസാനിപ്പിക്കൂ)|सत्र\s*(?:थांबवा|बंद|संपवा)|ਸੈਸ਼ਨ\s*(?:ਬੰਦ|ਖ਼ਤਮ)|ସେସନ୍\s*(?:ବନ୍ଦ|ଶେଷ)/iu
 
-const taskActionRequest = /\b(?:schedule|reschedule|remind\s+me|set\s+(?:a\s+|an\s+|new\s+)?(?:task|reminder)|create\s+(?:a\s+|an\s+|new\s+)?(?:task|reminder)|add\s+(?:a\s+|an\s+|new\s+)?(?:task|reminder)|make\s+(?:a\s+|an\s+|new\s+)?(?:task|reminder)|new\s+task|book\s+(?:a\s+)?(?:time|slot)|put\s+.+\s+on\s+(?:my\s+)?(?:schedule|calendar|tasks?)|complete\s+(?:the\s+)?task|mark\s+.+\s+(?:done|complete|completed))\b|షెడ్యూల్|గుర్తు\s*చేయ|గుర్తుచేయ|పని\s*చేర్చ|టాస్క్|शेड्यूल|याद\s*दिला|समय\s*तय|कार्य\s*जोड़|टास्क|நினைவூட்ட|திட்டமிட|সূচি|মনে\s*করিয়ে|સમયપત્રક|ನೆನಪಿಸು|ഓർമ്മിപ്പ|आठवण|ਯਾਦ\s*ਦਿਵਾ|ସୂଚୀ/iu
-
-const explicitScheduleRequest = /\b(?:schedule|reschedule|remind\s+me|set\s+(?:a\s+|an\s+|new\s+)?reminder|create\s+(?:a\s+|an\s+|new\s+)?reminder|add\s+(?:a\s+|an\s+|new\s+)?reminder|book\s+(?:a\s+)?(?:time|slot)|put\s+.+\s+on\s+(?:my\s+)?(?:schedule|calendar))\b|షెడ్యూల్|గుర్తు\s*చేయ|గుర్తుచేయ|शेड्यूल|याद\s*दिला|समय\s*तय|நினைவூட்ட|திட்டமிட|সূচি|মনে\s*করিয়ে|સમયપત્રક|ನೆನಪಿಸು|ഓർമ്മിപ്പ|आठवण|ਯਾਦ\s*ਦਿਵਾ|ସୂଚୀ/iu
-
 export function VoiceAgentControl({ language, userId, onScheduleCommand }: {
   language: string
   userId: string
@@ -32,7 +30,6 @@ export function VoiceAgentControl({ language, userId, onScheduleCommand }: {
   const scheduleAction = useRef(onScheduleCommand)
   scheduleAction.current = onScheduleCommand
   const recentCommands = useRef(new Map<string, number>())
-  const commandPending = useRef(false)
   const clarification = useRef('')
   const pendingRequireScheduled = useRef(false)
   const agentRef = useRef<ConversationAgent | null>(null)
@@ -58,7 +55,7 @@ export function VoiceAgentControl({ language, userId, onScheduleCommand }: {
       sessionReadyRef.current = false
       window.dispatchEvent(new CustomEvent('taskpilot:voice-idle-timeout'))
       void stop()
-    }, 15000)
+    }, 30000)
   }
 
   useEffect(() => () => {
@@ -136,30 +133,22 @@ export function VoiceAgentControl({ language, userId, onScheduleCommand }: {
             void stop()
             return
           }
-          if (!clarification.current && !taskActionRequest.test(text)) return
+          if (!clarification.current && !isVoiceTaskIntent(text)) return
           const key = text.toLocaleLowerCase().replace(/\s+/g, ' ')
           const timestamp = Date.now()
           for (const [previous, time] of recentCommands.current) {
-            if (timestamp - time > 30000) recentCommands.current.delete(previous)
+            if (timestamp - time > 15000) recentCommands.current.delete(previous)
           }
           if (recentCommands.current.has(key)) return
-          if (commandPending.current) {
-            window.dispatchEvent(new CustomEvent('taskpilot:voice-transcript', { detail: {
-              role: 'assistant', content: 'Your previous task request is still processing. Please repeat this after it finishes.'
-            } }))
-            return
-          }
           recentCommands.current.set(key, timestamp)
-          commandPending.current = true
           const announce = (content: string) => window.dispatchEvent(new CustomEvent('taskpilot:voice-transcript', {
             detail: { role: 'assistant', content }
           }))
           const previousRequest = clarification.current
-          const requireScheduled = previousRequest ? pendingRequireScheduled.current : explicitScheduleRequest.test(text)
+          const requireScheduled = previousRequest ? pendingRequireScheduled.current : isExplicitScheduleIntent(text)
           const requestText = previousRequest ? 'Original request: ' + previousRequest + '\nClarification: ' + text : text
           clarification.current = ''
           pendingRequireScheduled.current = false
-          announce(requireScheduled ? 'Checking your schedule request in TaskPilot…' : 'Updating your tasks in TaskPilot…')
           void (async () => {
             try {
               const result = await scheduleAction.current(requestText, { requireScheduled })
@@ -171,7 +160,7 @@ export function VoiceAgentControl({ language, userId, onScheduleCommand }: {
             } catch (cause) {
               announce('TaskPilot could not confirm that task change. Check Tasks before trying again. ' +
                 (cause instanceof Error ? cause.message : ''))
-            } finally { commandPending.current = false }
+            }
           })()
         },
       })

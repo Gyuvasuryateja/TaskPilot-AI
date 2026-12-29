@@ -36,8 +36,13 @@ export function ResearchReports({ timezone, language, guest, onSignIn }: { timez
         await request('/research/schedules', { topic: topic.trim(), time, timezone, language })
         setNotice('Daily research schedule saved.')
       } else {
-        const result = await request<{ id: string }>('/research/reports', { topic: topic.trim(), language })
-        setSelected(result.id); setNotice('Research started. The report will appear here when it is ready.')
+        const result = await request<{ id: string; status?: string }>('/research/reports', { topic: topic.trim(), language })
+        setSelected(result.id)
+        setNotice(
+          result.status === 'needs_review'
+            ? 'Research report ready (generated via Sarvam 105B without live web citations). Review it below.'
+            : 'Research started. The report will appear here when it is ready.',
+        )
       }
       setTopic(''); await refresh()
     } catch (e) { setError((e as Error).message) } finally { setBusy(false) }

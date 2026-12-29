@@ -748,6 +748,19 @@ def health():
     return {"status": "ok"}
 
 
+@app.get("/health/config")
+def health_config():
+    return {
+        "status": "ok",
+        "sarvam_api_key": bool(os.getenv("SARVAM_API_KEY", "").strip()),
+        "sarvam_managed_agents_key": bool((os.getenv("SARVAM_MANAGED_AGENTS_API_KEY") or os.getenv("SARVAM_API_KEY") or "").strip()),
+        "sarvam_managed_agent_id": bool(os.getenv("SARVAM_MANAGED_AGENT_ID", "").strip()),
+        "sarvam_voice_agent_key": bool((os.getenv("SARVAM_VOICE_AGENT_API_KEY") or os.getenv("SARVAM_API_KEY") or "").strip()),
+        "gemini_api_key": bool(os.getenv("GEMINI_API_KEY", "").strip()),
+        "encryption_key": bool(os.getenv("TASKPILOT_SECRET_ENCRYPTION_KEY", "").strip()),
+    }
+
+
 @app.get("/tasks")
 def list_tasks(uid=Depends(user)):
     return [serialize({"id": d.id, **d.to_dict()}) for d in tasks(uid).stream()]
@@ -818,10 +831,10 @@ def language_instruction(language: str | None) -> str:
             "Keep tool names, IDs and ISO dates unchanged. Write new task titles and steps in the reply language.")
 
 
-def sarvam(timeout=None, uid=None):
-    key = user_sarvam_key(uid)
+def sarvam(timeout=None, uid=None, force_platform=False):
+    key = os.getenv("SARVAM_API_KEY", "").strip() if force_platform else user_sarvam_key(uid)
     if not key:
-        raise HTTPException(503, "Sarvam is not configured")
+        raise HTTPException(503, "Sarvam is not configured on the server.")
     return SarvamAI(api_subscription_key=key, **({"timeout": timeout} if timeout else {}))
 
 
@@ -1439,7 +1452,7 @@ from website_assistant import create_website_router
 app.include_router(create_website_router(user, user_ref, matches_script))
 
 from work_agents import create_work_router
-app.include_router(create_work_router(user, user_ref, tasks, agent, AgentInput, LANGUAGE_NAMES, user_sarvam_key))
+app.include_router(create_work_router(user, user_ref, tasks, agent, AgentInput, LANGUAGE_NAMES, user_sarvam_key, sarvam))
 
 from digital_twin import create_digital_twin_router
 app.include_router(create_digital_twin_router(user, user_ref, tasks, sarvam, record_model_usage, user_sarvam_key))
@@ -1448,7 +1461,7 @@ from cowork_mcp import create_cowork_router
 app.include_router(create_cowork_router(user, firebase, user_ref, tasks, TaskInput, TaskPatch, save_task, update_task))
 
 from research_reports import create_research_router, research_tick
-app.include_router(create_research_router(signed_in_user, user_ref, LANGUAGE_NAMES, user_sarvam_key))
+app.include_router(create_research_router(signed_in_user, user_ref, LANGUAGE_NAMES, user_sarvam_key, sarvam))
 
 from automation import create_automation_router
 automation_router, automation_tick = create_automation_router(signed_in_user, user_ref, firebase, sarvam, encryption_box, record_model_usage)

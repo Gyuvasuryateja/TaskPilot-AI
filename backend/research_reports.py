@@ -53,7 +53,64 @@ def sources_from(rows):
     return sources
 
 
-def start_report(uid, ref, topic, language, languages, schedule_id=None, key_resolver=None):
+def _fallback_research_report(uid, ref, topic, language, languages, sarvam_client, managed_error):
+    if not sarvam_client:
+        return False
+    target_lang = languages.get(language, "English")
+    prompt = (
+        f"Write a structured, factual briefing report on: {topic}. "
+        f"Use {target_lang} (native script if applicable). "
+        "Include: Executive Summary, Key Concepts & Developments, Practical Implications, and Limitations. "
+        "Do NOT invent URLs, fake citations, or pretend you browsed live pages today. "
+        "Explicitly note if a fact may require verification against current news."
+    )
+    for force_platform in (False, True):
+        try:
+            client = sarvam_client(timeout=90, uid=uid, force_platform=force_platform) if force_platform else sarvam_client(timeout=90, uid=uid)
+            result = client.chat.completions_v2(
+                model="sarvam-105b", max_tokens=2200, reasoning_effort="low",
+                messages=[{"role": "system", "content": "You are a factual research analyst. Never fabricate sources or URLs."},
+                          {"role": "user", "content": prompt}],
+            )
+            report = (result.choices[0].message.content or "").strip()[:50000]
+            if report:
+                note = "Note: Generated directly with Sarvam 105B because Managed Agents live web search was unavailable. Verify time-sensitive details against current sources."
+                ref.update({
+                    "status": "needs_review",
+                    "report": f"{report}\n\n---\n*{note}*",
+                    "sources": [],
+                    "error": None,
+                    "finished": datetime.now(UTC),
+                })
+                log.warning("Research report used sarvam-105b fallback after Managed Agents error: %s", managed_error)
+                return True
+        except TypeError:
+            try:
+                client = sarvam_client(timeout=90, uid=None if force_platform else uid)
+                result = client.chat.completions_v2(
+                    model="sarvam-105b", max_tokens=2200,
+                    messages=[{"role": "system", "content": "You are a factual research analyst. Never fabricate sources or URLs."},
+                              {"role": "user", "content": prompt}],
+                )
+                report = (result.choices[0].message.content or "").strip()[:50000]
+                if report:
+                    note = "Note: Generated directly with Sarvam 105B because Managed Agents live web search was unavailable. Verify time-sensitive details against current sources."
+                    ref.update({
+                        "status": "needs_review",
+                        "report": f"{report}\n\n---\n*{note}*",
+                        "sources": [],
+                        "error": None,
+                        "finished": datetime.now(UTC),
+                    })
+                    return True
+            except Exception as inner_exc:
+                log.warning("Research fallback retry failed (%s)", type(inner_exc).__name__)
+        except Exception as exc:
+            log.warning("Research fallback failed (%s)", type(exc).__name__)
+    return False
+
+
+def start_report(uid, ref, topic, language, languages, schedule_id=None, key_resolver=None, sarvam_client=None):
     ref.set({"topic": topic, "language": language, "status": "starting", "created": datetime.now(UTC),
              "schedule_id": schedule_id})
     try:
@@ -79,13 +136,18 @@ def start_report(uid, ref, topic, language, languages, schedule_id=None, key_res
         if not response_id:
             raise ValueError("Missing response ID")
         ref.update({"status": "running", "session_id": session_id, "response_id": response_id})
+        return "running"
     except HTTPException as exc:
+        if _fallback_research_report(uid, ref, topic, language, languages, sarvam_client, str(exc.detail)):
+            return "needs_review"
         ref.update({"status": "failed", "error": str(exc.detail)})
         raise
     except Exception as exc:
         log.warning("Research start failed (%s)", type(exc).__name__)
-        ref.update({"status": "failed", "error": "Could not start research. Check the Managed Agent configuration and access."})
-        raise HTTPException(502, "Could not start research. Check the Managed Agent configuration and access.") from None
+        if _fallback_research_report(uid, ref, topic, language, languages, sarvam_client, type(exc).__name__):
+            return "needs_review"
+        ref.update({"status": "failed", "error": f"Could not start research ({type(exc).__name__}). Check the Managed Agent configuration and access."})
+        raise HTTPException(502, f"Could not start research ({type(exc).__name__}). Check the Managed Agent configuration and access.") from None
 
 
 def poll_report(ref, uid=None, key_resolver=None):
@@ -151,7 +213,7 @@ def research_tick(uid, user_ref, languages, key_resolver=None):
             log.warning("Research schedule processing failed (%s)", type(exc).__name__)
 
 
-def create_research_router(signed_in_user, user_ref, languages, key_resolver=None):
+def create_research_router(signed_in_user, user_ref, languages, key_resolver=None, sarvam_client=None):
     router = APIRouter(prefix="/research", tags=["Research reports"])
 
     def validate_language(language):
@@ -162,8 +224,8 @@ def create_research_router(signed_in_user, user_ref, languages, key_resolver=Non
     def create_report(data: ResearchInput, uid=Depends(signed_in_user)):
         validate_language(data.language)
         ref = user_ref(uid).collection("research_reports").document()
-        start_report(uid, ref, data.topic.strip(), data.language, languages, key_resolver=key_resolver)
-        return {"id": ref.id, "status": "running"}
+        status = start_report(uid, ref, data.topic.strip(), data.language, languages, key_resolver=key_resolver, sarvam_client=sarvam_client)
+        return {"id": ref.id, "status": status or "running"}
 
     @router.get("/reports")
     def list_reports(uid=Depends(signed_in_user)):

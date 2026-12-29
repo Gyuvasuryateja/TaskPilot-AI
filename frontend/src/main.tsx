@@ -24,6 +24,7 @@ import { ResearchReports } from './ResearchReports'
 import { MailIntelligence } from './MailIntelligence'
 import { AnalyticsChartsGrid, OverviewActivityChart } from './DashboardCharts'
 import { getCachedTaskTranslation, getTaskStrings, needsTaskTranslation, translateTaskStrings } from './taskTranslations'
+import { formatScheduledLabel, parseVoiceScheduleCommand } from './voiceScheduleParser'
 import './research.css'
 import './mobile.css'
 import './saas-theme.css'
@@ -790,6 +791,46 @@ function Workspace({ user, mode, guestId, initialPage, theme, onToggleTheme, onO
         </button>
       </div>
       <button className="mobile-menu-close icon-btn" aria-label="Close navigation" onClick={() => setMobileMenuOpen(false)}><X size={20} /></button><div className="voice-agent-host" aria-hidden="true"><VoiceAgentControl language={lang} userId={user.uid} onScheduleCommand={async (text, options) => {
+        const fastTask = parseVoiceScheduleCommand(text)
+        if (fastTask) {
+          const tempId = `voice_tmp_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`
+          const optimisticTask: Task = {
+            id: tempId,
+            title: fastTask.title,
+            priority: fastTask.priority,
+            status: 'pending',
+            due: fastTask.due,
+            scheduled: fastTask.scheduled,
+            steps: fastTask.steps,
+            steps_done: [],
+            created: new Date().toISOString(),
+            completed: null,
+            reschedules: 0,
+          }
+          setTasks(prev => [optimisticTask, ...prev])
+          const timeLabel = formatScheduledLabel(fastTask.scheduled)
+          const instantMsg = fastTask.scheduled
+            ? `Scheduled "${fastTask.title}" for ${timeLabel}. Added to Tasks.`
+            : `Added task "${fastTask.title}" to Tasks.`
+          setNotice(instantMsg)
+          void request<{ id: string }>('/tasks', {
+            title: fastTask.title,
+            priority: fastTask.priority,
+            due: fastTask.due,
+            scheduled: fastTask.scheduled,
+            steps: fastTask.steps,
+          }).then(saved => {
+            setTasks(prev => prev.map(t => t.id === tempId ? { ...t, id: saved.id } : t))
+          }).catch(err => {
+            setTasks(prev => prev.filter(t => t.id !== tempId))
+            const detail = err instanceof Error ? err.message : 'Could not save task.'
+            setError(detail)
+            window.dispatchEvent(new CustomEvent('taskpilot:voice-transcript', {
+              detail: { role: 'assistant', content: `Could not save "${fastTask.title}": ${detail}` },
+            }))
+          })
+          return { message: instantMsg, needsClarification: false }
+        }
         const requireScheduled = Boolean(options?.requireScheduled)
         const result = await request<AgentReply>('/agent', { message: text, timezone: zone, response_language: lang, require_scheduled: requireScheduled })
         const saved = result.actions.filter(action => action.tool === 'create_task' || action.tool === 'schedule_task' || action.tool === 'complete_task')

@@ -13,7 +13,8 @@ from urllib.request import Request, urlopen
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
-from work_agents import MANAGED_BASE, managed_key, managed_request
+from urllib.error import HTTPError
+from work_agents import MANAGED_BASE, _safe_http_detail, managed_key, managed_request, platform_managed_key
 
 log = logging.getLogger("taskpilot.digital_twin")
 UTC = timezone.utc
@@ -96,47 +97,61 @@ def _managed_analysis(uid, user_ref, prompt, user_sarvam_key):
             raise HTTPException(502, "Sarvam Managed Agents did not create a Digital Twin session.")
         session_ref.set({"conversation_id": conversation_id, "agent_id": agent_id, "updated": datetime.now(UTC)}, merge=True)
 
+    primary_key = managed_key(uid=uid, key_resolver=user_sarvam_key)
+    fallback_key = platform_managed_key()
+    keys_to_try = [primary_key] + ([fallback_key] if fallback_key and fallback_key != primary_key else [])
+
     message_id = str(uuid.uuid4())
     body = {"id": conversation_id, "agentId": agent_id, "stream": True,
             "message": {"id": message_id, "role": "user", "parts": [{"type": "text", "text": prompt}]}}
-    req = Request(MANAGED_BASE + "/v1/responses", data=json.dumps(body, ensure_ascii=False).encode(), headers={
-        "Authorization": "Bearer " + key, "X-Panja-Origin": "managed_agents", "Accept": "text/event-stream",
-        "Content-Type": "application/json", "Idempotency-Key": message_id,
-    }, method="POST")
-    text_parts = []
-    specialists = set()
-    try:
-        with urlopen(req, timeout=240) as response:
-            for raw_line in response:
-                line = raw_line.decode("utf-8", errors="replace").strip()
-                if not line.startswith("data:"):
-                    continue
-                raw = line[5:].strip()
-                if not raw or raw == "[DONE]":
-                    continue
-                try:
-                    event = json.loads(raw)
-                except ValueError:
-                    continue
-                kind = str(event.get("type", ""))
-                if kind in {"text-delta", "text_delta"}:
-                    delta = event.get("delta") or event.get("text")
-                    if isinstance(delta, str) and delta:
-                        text_parts.append(delta)
-                if kind == "tool-input-available" and event.get("toolName") == "delegate_task":
-                    details = event.get("input") if isinstance(event.get("input"), dict) else {}
-                    if details.get("agent"):
-                        specialists.add(str(details["agent"])[:80])
-        result = "".join(text_parts).strip()
-        if not result:
-            raise ValueError("Managed Agent returned no analysis text.")
-        session_ref.update({"updated": datetime.now(UTC)})
-        return result, sorted(specialists)
-    except HTTPException:
-        raise
-    except Exception:
-        log.exception("Sarvam Managed Agent Digital Twin analysis failed")
-        raise HTTPException(502, "Sarvam Managed Agents could not complete the Digital Twin analysis.") from None
+    payload = json.dumps(body, ensure_ascii=False).encode()
+    last_detail = ""
+    for index, key in enumerate(keys_to_try):
+        req = Request(MANAGED_BASE + "/v1/responses", data=payload, headers={
+            "Authorization": "Bearer " + key, "X-Panja-Origin": "managed_agents", "Accept": "text/event-stream",
+            "Content-Type": "application/json", "Idempotency-Key": message_id,
+        }, method="POST")
+        text_parts = []
+        specialists = set()
+        try:
+            with urlopen(req, timeout=240) as response:
+                for raw_line in response:
+                    line = raw_line.decode("utf-8", errors="replace").strip()
+                    if not line.startswith("data:"):
+                        continue
+                    raw = line[5:].strip()
+                    if not raw or raw == "[DONE]":
+                        continue
+                    try:
+                        event = json.loads(raw)
+                    except ValueError:
+                        continue
+                    kind = str(event.get("type", ""))
+                    if kind in {"text-delta", "text_delta"}:
+                        delta = event.get("delta") or event.get("text")
+                        if isinstance(delta, str) and delta:
+                            text_parts.append(delta)
+                    if kind == "tool-input-available" and event.get("toolName") == "delegate_task":
+                        details = event.get("input") if isinstance(event.get("input"), dict) else {}
+                        if details.get("agent"):
+                            specialists.add(str(details["agent"])[:80])
+            result = "".join(text_parts).strip()
+            if not result:
+                raise ValueError("Managed Agent returned no analysis text.")
+            session_ref.update({"updated": datetime.now(UTC)})
+            return result, sorted(specialists)
+        except HTTPError as error:
+            last_detail = _safe_http_detail(error)
+            log.warning("Digital Twin Managed Agents returned %s", last_detail)
+            if error.code in (401, 403) and index + 1 < len(keys_to_try):
+                continue
+            raise HTTPException(502, f"Sarvam Managed Agents returned {last_detail} during Digital Twin analysis.") from None
+        except HTTPException:
+            raise
+        except Exception as exc:
+            log.exception("Sarvam Managed Agent Digital Twin analysis failed (%s)", type(exc).__name__)
+            raise HTTPException(502, f"Sarvam Managed Agents could not complete the Digital Twin analysis ({type(exc).__name__}).") from None
+    raise HTTPException(502, f"Sarvam Managed Agents could not complete the Digital Twin analysis ({last_detail or 'unknown error'}).")
 
 
 def create_digital_twin_router(user_dep, user_ref, tasks_ref, sarvam_client, record_usage, user_sarvam_key):
