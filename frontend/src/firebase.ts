@@ -16,10 +16,14 @@ import {
   where,
   writeBatch,
 } from 'firebase/firestore'
+const cleanEnv = (value: unknown) => String(value ?? '').trim()
 const env = import.meta.env
-const hasEnvFirebase = Boolean(
-  env.VITE_FIREBASE_API_KEY && env.VITE_FIREBASE_PROJECT_ID && env.VITE_FIREBASE_AUTH_DOMAIN,
-)
+const envApiKey = cleanEnv(env.VITE_FIREBASE_API_KEY)
+const envProjectId = cleanEnv(env.VITE_FIREBASE_PROJECT_ID)
+const envAuthDomain = cleanEnv(env.VITE_FIREBASE_AUTH_DOMAIN)
+const envAppId = cleanEnv(env.VITE_FIREBASE_APP_ID)
+const envDatabaseId = cleanEnv(env.VITE_FIREBASE_DATABASE_ID)
+const hasEnvFirebase = Boolean(envApiKey && envProjectId && envAuthDomain)
 
 type FirebaseWebConfig = {
   apiKey: string
@@ -34,15 +38,15 @@ const firebaseAppletConfig = Object.values(appletConfigs)[0]?.default
 
 const activeConfig: FirebaseWebConfig | null = hasEnvFirebase
   ? {
-      apiKey: env.VITE_FIREBASE_API_KEY,
-      authDomain: env.VITE_FIREBASE_AUTH_DOMAIN,
-      projectId: env.VITE_FIREBASE_PROJECT_ID,
-      appId: env.VITE_FIREBASE_APP_ID,
-      firestoreDatabaseId: env.VITE_FIREBASE_DATABASE_ID || '',
+      apiKey: envApiKey,
+      authDomain: envAuthDomain,
+      projectId: envProjectId,
+      appId: envAppId || undefined,
+      firestoreDatabaseId: envDatabaseId,
     }
   : firebaseAppletConfig || null
 
-const rawApiUrl = String(env.VITE_API_URL || '').trim().replace(/\/$/, '')
+const rawApiUrl = cleanEnv(env.VITE_API_URL).replace(/\/$/, '')
 export const resolvedApiUrl = /^https?:\/\/(localhost|127\.0\.0\.1):8000$/i.test(rawApiUrl) ? '' : rawApiUrl
 
 export const firebaseConfigured = Boolean(
@@ -103,7 +107,8 @@ export async function connectGmail(): Promise<{ user: User; accessToken: string 
         code === 'auth/user-mismatch' ||
         code === 'auth/user-token-expired' ||
         code === 'auth/invalid-user-token' ||
-        code === 'auth/requires-recent-login'
+        code === 'auth/requires-recent-login' ||
+        code === 'auth/credential-already-in-use'
       ) {
         result = await signInWithPopup(auth, provider)
       } else {
@@ -119,7 +124,9 @@ export async function connectGmail(): Promise<{ user: User; accessToken: string 
     throw new Error('Google did not return a Gmail access token. Please allow popups and try again.')
   }
   try {
-    const infoRes = await fetch(`https://oauth2.googleapis.com/tokeninfo?access_token=${encodeURIComponent(token)}`)
+    const infoRes = await fetch('https://www.googleapis.com/oauth2/v3/tokeninfo', {
+      headers: { Authorization: `Bearer ${token}` },
+    })
     if (infoRes.ok) {
       const info = (await infoRes.json()) as { scope?: string }
       const granted = (info.scope || '').split(/\s+/).filter(Boolean)
@@ -133,7 +140,7 @@ export async function connectGmail(): Promise<{ user: User; accessToken: string 
     if (checkErr instanceof Error && checkErr.message.startsWith('GMAIL_SCOPE_NOT_GRANTED:')) {
       throw new Error(checkErr.message.replace('GMAIL_SCOPE_NOT_GRANTED: ', ''))
     }
-    // If tokeninfo is unreachable, proceed and let the Gmail API response report the status.
+    // If tokeninfo is unreachable, proceed and let the Gmail API response report the exact status.
   }
   cachedGmailAccessToken = token
   if (useClientFirestore) {

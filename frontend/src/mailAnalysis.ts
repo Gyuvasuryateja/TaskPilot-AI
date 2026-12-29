@@ -63,6 +63,7 @@ export interface ScanInboxResult {
   totalListed: number
   failedCount: number
   lastScannedAt: string
+  emailAddress: string | null
 }
 
 export class GmailAuthError extends Error {
@@ -74,15 +75,17 @@ export class GmailAuthError extends Error {
 
 export class GmailScopeError extends Error {
   isApiDisabled: boolean
+  isScopeError: boolean
   projectRef: string
   activationUrl: string
   constructor(
     message: string,
-    options?: { isApiDisabled?: boolean; projectRef?: string; activationUrl?: string },
+    options?: { isApiDisabled?: boolean; isScopeError?: boolean; projectRef?: string; activationUrl?: string },
   ) {
     super(message)
     this.name = 'GmailScopeError'
     this.isApiDisabled = Boolean(options?.isApiDisabled)
+    this.isScopeError = options?.isScopeError !== false
     this.projectRef = options?.projectRef || ''
     this.activationUrl = options?.activationUrl || ''
   }
@@ -137,7 +140,7 @@ const URGENCY_PATTERNS: Array<{ pattern: RegExp; weight: number; reason: string 
 ]
 
 const FINANCE_PATTERN = /\b(invoice|receipt|payment|transaction|statement|bill|salary|payroll|refund|tax|bank|emi|subscription)\b/i
-const DEADLINE_EXTRACT = /\b(?:due|deadline|submit|respond|reply|pay|complete|expires?)\s+(?:by|before|on|at)?\s*(today|tonight|tomorrow|monday|tuesday|wednesday|thursday|friday|saturday|sunday|\d{1,2}\s+(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*(?:\s+\d{4})?|\d{1,2}[/-]\d{1,2}(?:[/-]\d{2,4})?|\d{1,2}(?::\d{2})?\s*(?:am|pm))\b/i
+const DEADLINE_EXTRACT = /\b(?:due(?:\s+date)?|deadline(?:\s+is)?|submit|respond|reply|pay|complete|expires?)\s*(?::|\s+(?:by|before|on|at))?\s*(eod|end of (?:the )?day|today|tonight|tomorrow|within\s+\d+\s+(?:hour|hours|hr|hrs|day|days)|monday|tuesday|wednesday|thursday|friday|saturday|sunday|\d{4}-\d{2}-\d{2}|\d{1,2}\s+(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*(?:\s+\d{4})?|\d{1,2}[/-]\d{1,2}(?:[/-]\d{2,4})?|\d{1,2}(?::\d{2})?\s*(?:am|pm))\b/i
 
 type GmailHeader = { name?: string; value?: string }
 type GmailPart = {
@@ -161,12 +164,57 @@ function getHeader(headers: GmailHeader[] | undefined, name: string): string {
   return headers?.find(h => (h.name || '').toLowerCase() === lower)?.value || ''
 }
 
+function getAllHeaders(headers: GmailHeader[] | undefined, name: string): string[] {
+  const lower = name.toLowerCase()
+  return (headers || []).filter(h => (h.name || '').toLowerCase() === lower).map(h => h.value || '').filter(Boolean)
+}
+
+function decodeQuotedPrintable(input: string, charset = 'utf-8'): string {
+  const unfolded = input.replace(/=\r?\n/g, '')
+  const bytes: number[] = []
+  for (let i = 0; i < unfolded.length; i++) {
+    if (unfolded[i] === '=' && i + 2 < unfolded.length && /^[0-9a-f]{2}$/i.test(unfolded.slice(i + 1, i + 3))) {
+      bytes.push(Number.parseInt(unfolded.slice(i + 1, i + 3), 16))
+      i += 2
+    } else {
+      const code = unfolded.charCodeAt(i)
+      if (code < 128) bytes.push(code)
+      else {
+        for (const b of new TextEncoder().encode(unfolded[i])) bytes.push(b)
+      }
+    }
+  }
+  try {
+    return new TextDecoder(charset, { fatal: false }).decode(new Uint8Array(bytes))
+  } catch {
+    return new TextDecoder('utf-8', { fatal: false }).decode(new Uint8Array(bytes))
+  }
+}
+
+function decodeRfc2047(input: string): string {
+  if (!input || !input.includes('=?')) return input
+  return input
+    .replace(/\?=\s+=\?/g, '?==?')
+    .replace(/=\?([^?]+)\?([BQ])\?([^?]*)\?=/gi, (full, charset: string, encoding: string, text: string) => {
+      try {
+        if (encoding.toUpperCase() === 'B') {
+          const binary = atob(text.replace(/\s+/g, ''))
+          const bytes = Uint8Array.from(binary, c => c.charCodeAt(0))
+          return new TextDecoder(charset, { fatal: false }).decode(bytes)
+        }
+        return decodeQuotedPrintable(text.replace(/_/g, ' '), charset)
+      } catch {
+        return full
+      }
+    })
+}
+
 function parseAddress(raw: string): { name: string; email: string; domain: string } {
-  const trimmed = raw.trim()
+  const trimmed = decodeRfc2047(raw).trim()
   const bracket = trimmed.match(/^(.*?)<([^>]+)>$/)
   const name = bracket ? bracket[1].replace(/^["']|["']$/g, '').trim() : ''
-  const email = (bracket ? bracket[2] : trimmed).trim().toLowerCase()
-  const domain = email.includes('@') ? email.split('@')[1].replace(/[>\s]/g, '').toLowerCase() : ''
+  const email = (bracket ? bracket[2] : trimmed).trim().replace(/[<>]/g, '').toLowerCase()
+  const domain = email.includes('@') ? email.split('@').pop()!.replace(/[>\s,]/g, '').toLowerCase() : ''
   return { name: name || (email.split('@')[0] || 'Unknown sender'), email, domain }
 }
 
@@ -225,25 +273,37 @@ function stripHtmlToText(html: string): string {
     .trim()
 }
 
+function extractDispositionFilename(headers?: GmailHeader[]): string {
+  const disp = getHeader(headers, 'Content-Disposition')
+  const match = disp.match(/filename\*?=(?:UTF-8'')?["']?([^"';]+)["']?/i)
+  if (!match) return ''
+  try {
+    return decodeRfc2047(decodeURIComponent(match[1].trim()))
+  } catch {
+    return decodeRfc2047(match[1].trim())
+  }
+}
+
 function extractBodyAndAttachments(part?: GmailPart): {
   plain: string
   html: string
   attachments: string[]
 } {
   const plainParts: string[] = []
-  let html = ''
+  const htmlParts: string[] = []
   const attachments: string[] = []
-  if (!part) return { plain: '', html, attachments }
+  if (!part) return { plain: '', html: '', attachments }
 
   const walk = (node: GmailPart) => {
-    const filename = (node.filename || '').trim()
+    const filename = decodeRfc2047((node.filename || '').trim()) || extractDispositionFilename(node.headers)
     if (filename) {
       attachments.push(filename)
     }
     const mime = (node.mimeType || '').toLowerCase()
     if (node.body?.data && !filename) {
-      if (mime === 'text/html' && !html) {
-        html = decodeBase64Url(node.body.data)
+      if (mime === 'text/html') {
+        const decoded = decodeBase64Url(node.body.data)
+        if (decoded) htmlParts.push(decoded)
       } else if (mime === 'text/plain' || (!mime.startsWith('multipart/') && !Array.isArray(node.parts))) {
         const decoded = decodeBase64Url(node.body.data)
         if (decoded) plainParts.push(decoded)
@@ -254,12 +314,18 @@ function extractBodyAndAttachments(part?: GmailPart): {
     }
   }
   walk(part)
-  return { plain: plainParts.join('\n').trim(), html, attachments }
+  return { plain: plainParts.join('\n').trim(), html: htmlParts.join('\n').trim(), attachments: Array.from(new Set(attachments)) }
 }
 
-function parseAuthResults(headerValue: string): AuthCheckResult {
-  const lower = headerValue.toLowerCase()
-  const read = (key: string): 'pass' | 'fail' | 'softfail' | 'none' => {
+function parseAuthResults(headerValues: string[]): AuthCheckResult {
+  const result: AuthCheckResult = { spf: 'none', dkim: 'none', dmarc: 'none' }
+  // Prefer Google/receiving MX auth headers when multiple exist.
+  const sorted = [...headerValues].sort((a, b) => {
+    const aGoogle = /mx\.google\.com|arc=/i.test(a) ? 0 : 1
+    const bGoogle = /mx\.google\.com|arc=/i.test(b) ? 0 : 1
+    return aGoogle - bGoogle
+  })
+  const readFrom = (lower: string, key: string): 'pass' | 'fail' | 'softfail' | 'none' => {
     const match = lower.match(new RegExp(`\\b${key}=(pass|fail|softfail|neutral|temperror|permerror|none)\\b`))
     if (!match) return 'none'
     if (match[1] === 'pass') return 'pass'
@@ -267,33 +333,41 @@ function parseAuthResults(headerValue: string): AuthCheckResult {
     if (match[1] === 'fail' || match[1] === 'permerror') return 'fail'
     return 'none'
   }
-  const dkim = read('dkim')
-  const dmarc = read('dmarc')
-  return {
-    spf: read('spf'),
-    dkim: dkim === 'softfail' ? 'fail' : dkim,
-    dmarc: dmarc === 'softfail' ? 'fail' : dmarc,
+  for (const headerValue of sorted) {
+    const lower = headerValue.toLowerCase()
+    if (result.spf === 'none') {
+      result.spf = readFrom(lower, 'spf')
+    }
+    if (result.dkim === 'none') {
+      const dkim = readFrom(lower, 'dkim')
+      result.dkim = dkim === 'softfail' ? 'fail' : dkim
+    }
+    if (result.dmarc === 'none') {
+      const dmarc = readFrom(lower, 'dmarc')
+      result.dmarc = dmarc === 'softfail' ? 'fail' : dmarc
+    }
   }
+  return result
 }
 
 function domainMatches(actual: string, expected: string): boolean {
   return actual === expected || actual.endsWith('.' + expected)
 }
 
-function inspectLinks(text: string): { count: number; flagged: FlaggedLink[] } {
-  const matches = text.match(/https?:\/\/[^\s<>"')]+/gi) || []
+function inspectLinks(plainText: string, htmlText: string): { count: number; flagged: FlaggedLink[] } {
   const seen = new Set<string>()
-  const flagged: FlaggedLink[] = []
+  const flaggedByHost = new Map<string, FlaggedLink>()
 
-  for (const raw of matches.slice(0, 40)) {
+  const recordLink = (rawHref: string, displayText?: string) => {
     let url: URL
     try {
-      url = new URL(raw.replace(/[.,;!?]+$/, ''))
+      url = new URL(decodeHtmlEntities(rawHref).replace(/[.,;!?]+$/, ''))
     } catch {
-      continue
+      return
     }
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') return
     const host = url.hostname.toLowerCase()
-    if (!host || seen.has(host)) continue
+    if (!host) return
     seen.add(host)
 
     const flags: string[] = []
@@ -312,21 +386,57 @@ function inspectLinks(text: string): { count: number; flagged: FlaggedLink[] } {
     if (url.protocol === 'http:') {
       flags.push('Unencrypted HTTP link')
     }
+    if (displayText) {
+      const shownUrlMatch = displayText.match(/https?:\/\/[^\s<>"')]+/i) || displayText.match(/\b([a-z0-9-]+(?:\.[a-z0-9-]+)+\.[a-z]{2,})\b/i)
+      if (shownUrlMatch) {
+        const rawShown = shownUrlMatch[0]
+        try {
+          const shownHost = (rawShown.includes('://') ? new URL(rawShown) : new URL(`https://${rawShown}`)).hostname.toLowerCase()
+          if (shownHost && !domainMatches(host, shownHost) && !domainMatches(shownHost, host)) {
+            flags.push(`Link text shows ${shownHost} but points to ${host}`)
+          }
+        } catch { /* ignore unparseable display host */ }
+      }
+    }
     if (flags.length > 0) {
-      flagged.push({ host, protocol: url.protocol.replace(':', ''), flags })
+      const existing = flaggedByHost.get(host)
+      if (existing) {
+        existing.flags = Array.from(new Set([...existing.flags, ...flags]))
+      } else {
+        flaggedByHost.set(host, { host, protocol: url.protocol.replace(':', ''), flags })
+      }
     }
   }
 
-  return { count: seen.size, flagged }
+  // Inspect HTML anchors first so we can catch mismatched link text vs destination.
+  const anchorRegex = /<a\b[^>]*\bhref\s*=\s*["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi
+  let anchorMatch: RegExpExecArray | null
+  let checkedAnchors = 0
+  while ((anchorMatch = anchorRegex.exec(htmlText)) !== null && checkedAnchors < 60) {
+    checkedAnchors += 1
+    const visibleText = stripHtmlToText(anchorMatch[2])
+    recordLink(anchorMatch[1], visibleText)
+  }
+
+  const rawMatches = `${plainText}\n${htmlText}`.match(/https?:\/\/[^\s<>"')]+/gi) || []
+  for (const raw of rawMatches.slice(0, 60)) {
+    recordLink(raw)
+  }
+
+  return { count: seen.size, flagged: Array.from(flaggedByHost.values()) }
 }
 
-function analyzeMessage(msg: GmailMessageResponse): AnalyzedEmail {
+function analyzeMessage(msg: GmailMessageResponse, accountEmail?: string | null): AnalyzedEmail {
   const headers = msg.payload?.headers
-  const subject = getHeader(headers, 'Subject').trim() || '(No subject)'
+  const subject = decodeRfc2047(getHeader(headers, 'Subject')).trim() || '(No subject)'
   const from = parseAddress(getHeader(headers, 'From'))
   const replyToRaw = getHeader(headers, 'Reply-To')
   const replyTo = replyToRaw ? parseAddress(replyToRaw) : { name: '', email: '', domain: '' }
-  const auth = parseAuthResults(getHeader(headers, 'Authentication-Results'))
+  const authHeaders = [
+    ...getAllHeaders(headers, 'Authentication-Results'),
+    ...getAllHeaders(headers, 'ARC-Authentication-Results'),
+  ]
+  const auth = parseAuthResults(authHeaders)
   const labelIds = Array.isArray(msg.labelIds) ? msg.labelIds : []
   const isUnread = labelIds.includes('UNREAD')
   const isSpam = labelIds.includes('SPAM')
@@ -338,7 +448,7 @@ function analyzeMessage(msg: GmailMessageResponse): AnalyzedEmail {
   const rawBody = (plain || stripHtmlToText(html) || snippet).trim()
   const bodyText = rawBody.slice(0, 4000)
   const searchable = `${subject}\n${snippet}\n${bodyText.slice(0, 2000)}`
-  const linkCheck = inspectLinks(`${plain}\n${html}`)
+  const linkCheck = inspectLinks(plain, html)
   const riskyAttachments = attachments.filter(name => RISKY_EXTENSIONS.test(name))
 
   const riskReasons: string[] = []
@@ -389,9 +499,9 @@ function analyzeMessage(msg: GmailMessageResponse): AnalyzedEmail {
     riskReasons.push(`Risky attachment type: ${riskyAttachments.join(', ')}`)
   }
 
-  for (const link of linkCheck.flagged.slice(0, 3)) {
-    const isIpOrTld = link.flags.some(f => f.includes('IP address') || f.includes('High-risk') || f.includes('lookalike'))
-    riskScore += isIpOrTld ? 24 : 10
+  for (const link of linkCheck.flagged.slice(0, 4)) {
+    const isCritical = link.flags.some(f => f.includes('IP address') || f.includes('High-risk') || f.includes('lookalike') || f.includes('points to'))
+    riskScore += isCritical ? 26 : 10
     riskReasons.push(`Flagged link (${link.host}): ${link.flags[0]}`)
   }
 
@@ -442,7 +552,15 @@ function analyzeMessage(msg: GmailMessageResponse): AnalyzedEmail {
               ? 'action'
               : 'info'
 
-  const suggestedTaskTitle = subject.replace(/^(re|fwd|fw)\s*:\s*/i, '').trim().slice(0, 120) || 'Follow up on email'
+  const suggestedTaskTitle = subject
+    .replace(/^(?:\[[^\]]{1,16}\]\s*)+/g, '')
+    .replace(/^(?:re|fwd|fw|urgent)\s*:\s*/gi, '')
+    .trim()
+    .slice(0, 120) || 'Follow up on email'
+
+  const gmailUrl = accountEmail
+    ? `https://mail.google.com/mail/?authuser=${encodeURIComponent(accountEmail)}#all/${encodeURIComponent(msg.id)}`
+    : `https://mail.google.com/mail/u/0/#all/${encodeURIComponent(msg.id)}`
 
   return {
     id: msg.id,
@@ -473,8 +591,69 @@ function analyzeMessage(msg: GmailMessageResponse): AnalyzedEmail {
     riskReasons: Array.from(new Set(riskReasons)),
     deadlineHint,
     suggestedTaskTitle,
-    gmailUrl: `https://mail.google.com/mail/u/0/#all/${encodeURIComponent(msg.id)}`,
+    gmailUrl,
   }
+}
+
+export function parseDeadlineToIso(hint: string | null, referenceIso?: string): string | null {
+  if (!hint) return null
+  const lower = hint.toLowerCase()
+  const base = referenceIso ? new Date(referenceIso) : new Date()
+  if (Number.isNaN(base.getTime())) return null
+
+  const isoMatch = lower.match(/\b(\d{4})-(\d{2})-(\d{2})\b/)
+  if (isoMatch) {
+    const d = new Date(Number(isoMatch[1]), Number(isoMatch[2]) - 1, Number(isoMatch[3]), 18, 0, 0)
+    return Number.isNaN(d.getTime()) ? null : d.toISOString()
+  }
+
+  const target = new Date(base)
+  if (/\b(?:today|tonight|eod|end of (?:the )?day)\b/.test(lower)) {
+    target.setHours(18, 0, 0, 0)
+    return target.toISOString()
+  }
+  if (/\btomorrow\b/.test(lower)) {
+    target.setDate(target.getDate() + 1)
+    target.setHours(18, 0, 0, 0)
+    return target.toISOString()
+  }
+  const withinHours = lower.match(/within\s+(\d+)\s+(?:hour|hours|hr|hrs)/)
+  if (withinHours) {
+    return new Date(base.getTime() + Number(withinHours[1]) * 3600 * 1000).toISOString()
+  }
+  const withinDays = lower.match(/within\s+(\d+)\s+(?:day|days)/)
+  if (withinDays) {
+    target.setDate(target.getDate() + Number(withinDays[1]))
+    target.setHours(18, 0, 0, 0)
+    return target.toISOString()
+  }
+  const weekdays = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday']
+  const wdMatch = lower.match(/\b(sunday|monday|tuesday|wednesday|thursday|friday|saturday)\b/)
+  if (wdMatch) {
+    const idx = weekdays.indexOf(wdMatch[1])
+    const delta = (idx - target.getDay() + 7) % 7 || 7
+    target.setDate(target.getDate() + delta)
+    target.setHours(18, 0, 0, 0)
+    return target.toISOString()
+  }
+  const monthMap: Record<string, number> = {
+    jan: 0, feb: 1, mar: 2, apr: 3, may: 4, jun: 5,
+    jul: 6, aug: 7, sep: 8, oct: 9, nov: 10, dec: 11,
+  }
+  const namedDate = lower.match(/\b(\d{1,2})\s+(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*(?:\s+(\d{4}))?\b/)
+  if (namedDate) {
+    const day = Number(namedDate[1])
+    const month = monthMap[namedDate[2]]
+    const year = namedDate[3] ? Number(namedDate[3]) : base.getFullYear()
+    const d = new Date(year, month, day, 18, 0, 0)
+    if (!Number.isNaN(d.getTime())) {
+      if (!namedDate[3] && d.getTime() < base.getTime() - 24 * 3600 * 1000) {
+        d.setFullYear(year + 1)
+      }
+      return d.toISOString()
+    }
+  }
+  return null
 }
 
 function queryForPreset(preset: ScanPreset): { q: string; includeSpamTrash: boolean } {
@@ -484,7 +663,7 @@ function queryForPreset(preset: ScanPreset): { q: string; includeSpamTrash: bool
     case 'week':
       return { q: 'newer_than:7d', includeSpamTrash: false }
     case 'all_with_spam':
-      return { q: 'newer_than:14d', includeSpamTrash: true }
+      return { q: 'newer_than:14d -in:trash', includeSpamTrash: true }
     case 'inbox':
     default:
       return { q: 'in:inbox', includeSpamTrash: false }
@@ -583,7 +762,17 @@ export async function scanGmailInbox(
   })
   if (includeSpamTrash) listParams.set('includeSpamTrash', 'true')
 
-  const listRes = await fetchWithRetry(`${GMAIL_API}/messages?${listParams.toString()}`, accessToken)
+  const [profileRes, listRes] = await Promise.all([
+    fetchWithRetry(`${GMAIL_API}/profile`, accessToken).catch(() => null),
+    fetchWithRetry(`${GMAIL_API}/messages?${listParams.toString()}`, accessToken),
+  ])
+
+  let emailAddress: string | null = null
+  if (profileRes && profileRes.ok) {
+    const profileJson = (await profileRes.json().catch(() => ({}))) as { emailAddress?: string }
+    emailAddress = typeof profileJson.emailAddress === 'string' && profileJson.emailAddress ? profileJson.emailAddress : null
+  }
+
   if (listRes.status === 401) throw new GmailAuthError()
   if (listRes.status === 403) {
     const info = await parseGmail403Message(listRes)
@@ -599,7 +788,7 @@ export async function scanGmailInbox(
   const ids = (listJson.messages || []).map(m => m.id).filter(Boolean)
   const lastScannedAt = new Date().toISOString()
   if (ids.length === 0) {
-    return { emails: [], totalListed: 0, failedCount: 0, lastScannedAt }
+    return { emails: [], totalListed: 0, failedCount: 0, lastScannedAt, emailAddress }
   }
 
   const results: AnalyzedEmail[] = []
@@ -617,7 +806,7 @@ export async function scanGmailInbox(
         }
         if (!res.ok) return null
         const detail = (await res.json()) as GmailMessageResponse
-        return analyzeMessage(detail)
+        return analyzeMessage(detail, emailAddress)
       }),
     )
     for (const item of settled) {
@@ -637,7 +826,7 @@ export async function scanGmailInbox(
     return b.dateIso.localeCompare(a.dateIso)
   })
 
-  return { emails: results, totalListed: ids.length, failedCount, lastScannedAt }
+  return { emails: results, totalListed: ids.length, failedCount, lastScannedAt, emailAddress }
 }
 
 export async function fetchAndAnalyzeEmails(
@@ -656,26 +845,11 @@ function utf8ToBase64Url(input: string): string {
   return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
 }
 
-/**
- * Parses a pasted email or raw .eml file and analyzes it with the exact same
- * phishing, authentication, urgency, link, and deadline engine used for Gmail.
- */
-export function parseRawEmailText(rawText: string, fileName?: string): AnalyzedEmail {
-  const normalized = rawText.replace(/\r\n/g, '\n').trim()
-  const splitIdx = normalized.search(/\n\n/)
-  let headerBlock = ''
-  let bodyBlock = normalized
-  const hasHeaderLines = /^(?:from|to|subject|date|reply-to|return-path|authentication-results|received):/im.test(
-    splitIdx > 0 ? normalized.slice(0, splitIdx) : normalized.slice(0, 600),
-  )
-  if (hasHeaderLines && splitIdx > 0) {
-    headerBlock = normalized.slice(0, splitIdx)
-    bodyBlock = normalized.slice(splitIdx + 2).trim()
-  } else if (hasHeaderLines) {
-    headerBlock = normalized
-    bodyBlock = ''
-  }
-
+function splitHeaderAndBody(raw: string): { headers: GmailHeader[]; body: string } {
+  const normalized = raw.replace(/\r\n/g, '\n')
+  const splitIdx = normalized.indexOf('\n\n')
+  const headerBlock = splitIdx >= 0 ? normalized.slice(0, splitIdx) : normalized
+  const body = splitIdx >= 0 ? normalized.slice(splitIdx + 2) : ''
   const headers: GmailHeader[] = []
   let lastHeader: GmailHeader | null = null
   for (const line of headerBlock.split('\n')) {
@@ -685,11 +859,85 @@ export function parseRawEmailText(rawText: string, fileName?: string): AnalyzedE
     }
     const colon = line.indexOf(':')
     if (colon > 0) {
-      const name = line.slice(0, colon).trim()
-      const value = line.slice(colon + 1).trim()
-      lastHeader = { name, value }
+      lastHeader = { name: line.slice(0, colon).trim(), value: line.slice(colon + 1).trim() }
       headers.push(lastHeader)
     }
+  }
+  return { headers, body }
+}
+
+function decodeMimeTransfer(rawBody: string, encoding: string, charset: string): string {
+  const enc = encoding.toLowerCase().trim()
+  if (enc === 'base64') {
+    const cleaned = rawBody.replace(/\s+/g, '')
+    try {
+      const binary = atob(cleaned)
+      const bytes = Uint8Array.from(binary, c => c.charCodeAt(0))
+      return new TextDecoder(charset, { fatal: false }).decode(bytes)
+    } catch {
+      return rawBody
+    }
+  }
+  if (enc === 'quoted-printable') {
+    return decodeQuotedPrintable(rawBody, charset)
+  }
+  return rawBody
+}
+
+function parseMimeEntity(headers: GmailHeader[], rawBody: string, depth = 0): GmailPart {
+  const contentType = getHeader(headers, 'Content-Type')
+  const mimeMatch = contentType.match(/^\s*([^;\s]+)/i)
+  const mimeType = (mimeMatch ? mimeMatch[1] : (/^\s*<(?:html|body|div|p|table|a)\b/i.test(rawBody) ? 'text/html' : 'text/plain')).toLowerCase()
+  const charsetMatch = contentType.match(/charset=["']?([^"';\s]+)/i)
+  const charset = charsetMatch ? charsetMatch[1] : 'utf-8'
+  const boundaryMatch = contentType.match(/boundary=(?:"([^"]+)"|([^;\s]+))/i)
+  const boundary = boundaryMatch ? (boundaryMatch[1] || boundaryMatch[2]) : ''
+  const nameMatch = contentType.match(/name=["']?([^"';]+)["']?/i)
+  const filename = extractDispositionFilename(headers) || (nameMatch ? decodeRfc2047(nameMatch[1].trim()) : '')
+
+  if (boundary && depth < 5) {
+    const marker = `--${boundary}`
+    const segments = rawBody.split(marker)
+    const parts: GmailPart[] = []
+    for (let i = 1; i < segments.length; i++) {
+      const seg = segments[i]
+      if (seg.startsWith('--')) break
+      const trimmedSeg = seg.replace(/^\n/, '').replace(/\n$/, '')
+      if (!trimmedSeg.trim()) continue
+      const child = splitHeaderAndBody(trimmedSeg)
+      parts.push(parseMimeEntity(child.headers, child.body, depth + 1))
+    }
+    return { mimeType, headers, parts }
+  }
+
+  const encoding = getHeader(headers, 'Content-Transfer-Encoding')
+  const decoded = filename ? '' : decodeMimeTransfer(rawBody, encoding, charset)
+  return {
+    mimeType,
+    filename,
+    headers,
+    body: filename ? undefined : { data: utf8ToBase64Url(decoded) },
+  }
+}
+
+/**
+ * Parses a pasted email or raw .eml file (including multipart MIME, quoted-printable,
+ * base64, and RFC 2047 headers) and analyzes it with the exact same engine used for Gmail.
+ */
+export function parseRawEmailText(rawText: string, fileName?: string): AnalyzedEmail {
+  const normalized = rawText.replace(/\r\n/g, '\n').trim()
+  const splitIdx = normalized.search(/\n\n/)
+  const headerCandidate = splitIdx > 0 ? normalized.slice(0, splitIdx) : normalized.slice(0, 600)
+  const hasHeaderLines = /^(?:from|to|subject|date|reply-to|return-path|authentication-results|received|content-type|mime-version):/im.test(
+    headerCandidate,
+  )
+
+  let headers: GmailHeader[] = []
+  let bodyBlock = normalized
+  if (hasHeaderLines) {
+    const parsed = splitHeaderAndBody(normalized)
+    headers = parsed.headers
+    bodyBlock = parsed.body
   }
 
   if (!headers.some(h => h.name?.toLowerCase() === 'subject')) {
@@ -704,18 +952,17 @@ export function parseRawEmailText(rawText: string, fileName?: string): AnalyzedE
   const parsedDate = dateHeader ? Date.parse(dateHeader) : Number.NaN
   const internalDate = Number.isFinite(parsedDate) ? String(parsedDate) : String(Date.now())
 
-  const isHtml = /<(?:html|body|div|p|table|a)\b/i.test(bodyBlock)
+  const payload = parseMimeEntity(headers, bodyBlock || rawText)
+  const extracted = extractBodyAndAttachments(payload)
+  const snippetSource = extracted.plain || stripHtmlToText(extracted.html) || bodyBlock
+
   const msg: GmailMessageResponse = {
     id: `manual_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
     threadId: `manual_${Date.now()}`,
     labelIds: ['UNREAD'],
-    snippet: stripHtmlToText(bodyBlock).slice(0, 220),
+    snippet: snippetSource.replace(/\s+/g, ' ').trim().slice(0, 220),
     internalDate,
-    payload: {
-      mimeType: isHtml ? 'text/html' : 'text/plain',
-      headers,
-      body: { data: utf8ToBase64Url(bodyBlock || rawText) },
-    },
+    payload,
   }
   return analyzeMessage(msg)
 }

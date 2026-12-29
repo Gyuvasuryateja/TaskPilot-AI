@@ -20,6 +20,7 @@ import { clearGmailAccessToken, connectGmail, firebaseProjectId, getGmailAccessT
 import {
   GmailAuthError,
   GmailScopeError,
+  parseDeadlineToIso,
   parseRawEmailText,
   scanGmailInbox,
   summarizeEmails,
@@ -34,6 +35,7 @@ type SourceMode = 'gmail' | 'manual'
 type ErrorMeta = {
   message: string
   isApiDisabled: boolean
+  isScopeError: boolean
   projectRef: string
   activationUrl: string
 }
@@ -89,17 +91,35 @@ export function MailIntelligence({
   const [lastScannedAt, setLastScannedAt] = useState<string | null>(null)
   const [partialNotice, setPartialNotice] = useState('')
   const fileInputRef = useRef<HTMLInputElement>(null)
+  const lastScanKeyRef = useRef<string>('')
+  const profileEmailRef = useRef<string | null>(null)
+
+  useEffect(() => {
+    if (!profileEmailRef.current && userEmail) {
+      setConnectedEmail(userEmail)
+    }
+  }, [userEmail])
 
   const setSimpleError = useCallback((message: string) => {
-    setErrorMeta(message ? { message, isApiDisabled: false, projectRef: firebaseProjectId, activationUrl: '' } : null)
+    setErrorMeta(
+      message
+        ? { message, isApiDisabled: false, isScopeError: false, projectRef: firebaseProjectId, activationUrl: '' }
+        : null,
+    )
   }, [])
 
   const runScan = useCallback(async (activeToken: string, scanPreset: ScanPreset) => {
+    const scanKey = `${activeToken}|${scanPreset}`
+    lastScanKeyRef.current = scanKey
     setLoading(true)
     setErrorMeta(null)
     setPartialNotice('')
     try {
       const scan = await scanGmailInbox(activeToken, scanPreset, 25)
+      if (scan.emailAddress) {
+        profileEmailRef.current = scan.emailAddress
+        setConnectedEmail(scan.emailAddress)
+      }
       setGmailEmails(scan.emails)
       setLastScannedAt(scan.lastScannedAt)
       setPartialNotice(
@@ -109,8 +129,10 @@ export function MailIntelligence({
       )
       setSelectedId(current => (current && scan.emails.some(m => m.id === current) ? current : scan.emails[0]?.id || null))
     } catch (err) {
+      lastScanKeyRef.current = ''
       if (err instanceof GmailAuthError) {
         clearGmailAccessToken()
+        profileEmailRef.current = null
         setToken(null)
         setGmailEmails([])
         setSelectedId(null)
@@ -118,6 +140,7 @@ export function MailIntelligence({
         setSimpleError(err.message)
       } else if (err instanceof GmailScopeError) {
         clearGmailAccessToken()
+        profileEmailRef.current = null
         setToken(null)
         setGmailEmails([])
         setSelectedId(null)
@@ -125,6 +148,7 @@ export function MailIntelligence({
         setErrorMeta({
           message: err.message,
           isApiDisabled: err.isApiDisabled,
+          isScopeError: err.isScopeError,
           projectRef: err.projectRef || firebaseProjectId,
           activationUrl: err.activationUrl,
         })
@@ -138,7 +162,10 @@ export function MailIntelligence({
 
   useEffect(() => {
     if (token && accessMode === 'user' && sourceMode === 'gmail') {
-      void runScan(token, preset)
+      const scanKey = `${token}|${preset}`
+      if (lastScanKeyRef.current !== scanKey) {
+        void runScan(token, preset)
+      }
     }
   }, [token, preset, accessMode, sourceMode, runScan])
 
@@ -152,12 +179,16 @@ export function MailIntelligence({
     setPartialNotice('')
     try {
       const result = await connectGmail()
+      lastScanKeyRef.current = ''
+      profileEmailRef.current = null
       setConnectedEmail(result.user.email || userEmail)
       setToken(result.accessToken)
     } catch (err) {
       const code = (err as { code?: string }).code
-      setSimpleError(
-        code === 'auth/popup-closed-by-user'
+      const message = err instanceof Error ? err.message : ''
+      const isScopeIssue = /without Gmail read-only permission/i.test(message)
+      const resolvedMessage =
+        code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request'
           ? 'Gmail connection was cancelled.'
           : code === 'auth/popup-blocked'
             ? 'Popup was blocked by your browser. Allow popups for this site and try again.'
@@ -165,10 +196,22 @@ export function MailIntelligence({
               ? `This domain (${window.location.hostname}) is not authorized for Google Sign-In yet. Add it under Firebase project ${firebaseProjectId || ''} → Authentication → Settings → Authorized domains.`
               : code === 'auth/operation-not-allowed'
                 ? 'Google Sign-In is not enabled in Firebase Authentication yet.'
-                : err instanceof Error
-                  ? err.message
-                  : 'Could not connect Gmail. Please try again.',
-      )
+                : code === 'auth/network-request-failed'
+                  ? 'Network error while connecting to Google. Check your connection and try again.'
+                  : code === 'auth/internal-error'
+                    ? `Google Sign-In could not complete on ${window.location.hostname}. Confirm popups are allowed and this domain is authorized in Firebase.`
+                    : message || 'Could not connect Gmail. Please try again.'
+      if (isScopeIssue) {
+        setErrorMeta({
+          message: resolvedMessage,
+          isApiDisabled: false,
+          isScopeError: true,
+          projectRef: firebaseProjectId,
+          activationUrl: '',
+        })
+      } else {
+        setSimpleError(resolvedMessage)
+      }
     } finally {
       setConnecting(false)
     }
@@ -176,7 +219,10 @@ export function MailIntelligence({
 
   function handleDisconnect() {
     clearGmailAccessToken()
+    lastScanKeyRef.current = ''
+    profileEmailRef.current = null
     setToken(null)
+    setConnectedEmail(userEmail)
     setGmailEmails([])
     setSelectedId(null)
     setErrorMeta(null)
@@ -230,15 +276,20 @@ export function MailIntelligence({
           ? ['Verify sender authenticity before clicking links or sharing info']
           : ['Reply or complete the requested action']),
       ]
+      const dueIso = parseDeadlineToIso(mail.deadlineHint, mail.dateIso)
       await request('/tasks', {
         title: mail.suggestedTaskTitle,
         priority,
-        due: null,
+        due: dueIso,
         scheduled: null,
         steps,
       })
       setSavedTaskIds(prev => new Set(prev).add(mail.id))
-      setTaskNotice(`Added "${mail.suggestedTaskTitle}" to Tasks.`)
+      setTaskNotice(
+        dueIso
+          ? `Added "${mail.suggestedTaskTitle}" to Tasks (due ${new Date(dueIso).toLocaleDateString()}).`
+          : `Added "${mail.suggestedTaskTitle}" to Tasks.`,
+      )
       await onTaskCreated()
     } catch (err) {
       setSimpleError(err instanceof Error ? err.message : 'Could not create task from email.')
@@ -290,44 +341,49 @@ export function MailIntelligence({
     ? `https://console.cloud.google.com/apis/credentials/consent?project=${encodeURIComponent(activeProjectRef)}`
     : 'https://console.cloud.google.com/apis/credentials/consent'
 
-  const renderErrorBox = (meta: ErrorMeta) => (
-    <div className="error mail-error-banner" role="alert">
-      <div className="mail-error-row">
-        <strong>{meta.message}</strong>
-        {token && (
-          <div className="mail-error-actions">
-            <button type="button" className="text-btn" disabled={loading} onClick={() => token && void runScan(token, preset)}>Retry</button>
-            <button type="button" className="secondary" disabled={connecting} onClick={() => void handleConnect()}>
-              {connecting ? 'Reconnecting…' : 'Reconnect Gmail'}
-            </button>
-          </div>
+  const renderErrorBox = (meta: ErrorMeta) => {
+    const showCloudHelp = meta.isApiDisabled || meta.isScopeError
+    return (
+      <div className="error mail-error-banner" role="alert">
+        <div className="mail-error-row">
+          <strong>{meta.message}</strong>
+          {token && (
+            <div className="mail-error-actions">
+              <button type="button" className="text-btn" disabled={loading} onClick={() => token && void runScan(token, preset)}>
+                Retry
+              </button>
+              <button type="button" className="secondary" disabled={connecting} onClick={() => void handleConnect()}>
+                {connecting ? 'Reconnecting…' : 'Reconnect Gmail'}
+              </button>
+            </div>
+          )}
+        </div>
+        {showCloudHelp && (
+          <>
+            <div className="mail-fix-actions">
+              <a className="primary mail-fix-btn" href={gmailEnableUrl} target="_blank" rel="noopener noreferrer">
+                Enable Gmail API in Google Cloud <ExternalLink size={14} />
+              </a>
+              <a className="secondary mail-fix-btn" href={consentUrl} target="_blank" rel="noopener noreferrer">
+                OAuth Consent Screen <ExternalLink size={14} />
+              </a>
+              <button type="button" className="text-btn" onClick={() => setSourceMode('manual')}>
+                Or paste / upload an email now
+              </button>
+            </div>
+            <ul className="mail-troubleshoot-list">
+              <li>
+                Click <strong>Enable Gmail API in Google Cloud</strong> above
+                {activeProjectRef ? <> (project <code>{activeProjectRef}</code>)</> : null} and press <strong>Enable</strong>.
+              </li>
+              <li>If your OAuth Consent Screen is in <strong>Testing</strong> mode, add your Gmail address under <strong>Test users</strong>.</li>
+              <li>Click <strong>Reconnect Gmail</strong> and check the box allowing TaskPilot to view your Gmail messages.</li>
+            </ul>
+          </>
         )}
       </div>
-      {/Gmail|403|permission|scope|API|disabled/i.test(meta.message) && (
-        <div className="mail-fix-actions">
-          <a className="primary mail-fix-btn" href={gmailEnableUrl} target="_blank" rel="noopener noreferrer">
-            Enable Gmail API in Google Cloud <ExternalLink size={14} />
-          </a>
-          <a className="secondary mail-fix-btn" href={consentUrl} target="_blank" rel="noopener noreferrer">
-            OAuth Consent Screen <ExternalLink size={14} />
-          </a>
-          <button type="button" className="text-btn" onClick={() => setSourceMode('manual')}>
-            Or paste / upload an email now
-          </button>
-        </div>
-      )}
-      {/Gmail|403|permission|scope|API|disabled/i.test(meta.message) && (
-        <ul className="mail-troubleshoot-list">
-          <li>
-            Click <strong>Enable Gmail API in Google Cloud</strong> above
-            {activeProjectRef ? <> (project <code>{activeProjectRef}</code>)</> : null} and press the blue <strong>Enable</strong> button.
-          </li>
-          <li>If your OAuth Consent Screen is in <strong>Testing</strong> mode, add your Gmail address under <strong>Test users</strong>.</li>
-          <li>Wait ~1 minute, click <strong>Connect Gmail</strong>, and tick the checkbox to allow TaskPilot to view your Gmail messages.</li>
-        </ul>
-      )}
-    </div>
-  )
+    )
+  }
 
   return (
     <section className="mail-intel">
@@ -695,6 +751,20 @@ export function MailIntelligence({
                     <div className="mail-findings">
                       <h3><ShieldCheck size={15} /> No suspicious or urgent flags detected</h3>
                       <p className="muted">This message passed our standard content, sender, link, and attachment checks.</p>
+                    </div>
+                  )}
+
+                  {selected.flaggedLinks.length > 0 && (
+                    <div className="mail-findings">
+                      <h3><ShieldAlert size={15} /> Flagged links (not clickable for safety)</h3>
+                      <ul className="mail-flagged-links">
+                        {selected.flaggedLinks.map((link, i) => (
+                          <li key={i}>
+                            <code>{link.host}</code>
+                            <span>{link.flags.join(' · ')}</span>
+                          </li>
+                        ))}
+                      </ul>
                     </div>
                   )}
 
