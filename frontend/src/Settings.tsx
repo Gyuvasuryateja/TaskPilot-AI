@@ -96,7 +96,7 @@ function SettingsContent({ account, onSignIn }: { account: AccountDetails; onSig
       <p>Get a personal key from Sarvam, then paste it below to unlock AI features. Usage follows your Sarvam plan.</p>
       <a className="secondary" href="https://indus.sarvam.ai/key-management" target="_blank" rel="noopener noreferrer">Get a Sarvam API key</a>
       <p>Your key is sent directly to the TaskPilot backend over HTTPS, validated there, encrypted at rest, and never returned to this page. Sarvam requests for supported products use your saved key.</p>
-      {status?.source === 'personal' && <div className="key-status"><ShieldCheck size={18} /><span>Connected · {status.masked} · EmbeddingGemma 2 access verified</span></div>}
+      {status?.source === 'personal' && <div className="key-status key-status-ok"><ShieldCheck size={18} /><div><strong>Connected · {status.masked} · EmbeddingGemma 2 access verified</strong><small>Note: Voice Agents access for app <code>Conversatio-8bd4cb55-be30</code> is permissioned separately from EmbeddingGemma 2. If Voice calls return 401/403, create or enable a key with Voice Agents access in workspace <code>01a2a7e5-dd88-7257-91ea-1bc1fc391f07</code>.</small></div></div>}
       {status?.source === 'none' && <div className="key-status">No personal Sarvam API key saved yet. Signed-in accounts require their own key to use AI features.</div>}
       {statusUnavailable && <div className="key-status" role="status">
         <span>Key status could not be loaded. Your account details and notification settings remain available.</span>

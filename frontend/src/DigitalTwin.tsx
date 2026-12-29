@@ -12,7 +12,7 @@ type Simulation = { id: string; scenario: string; facts: Facts; weekly_focus_hou
 const optionTitle: Record<string, string> = { current: 'Keep current plan', proposed: 'Apply this scenario', proposed_with_buffer: 'Scenario with more buffer' }
 const localDay = (value?: string | null) => value ? new Date(value).toLocaleDateString([], { month: 'short', day: 'numeric' }) : 'No date'
 
-export function DigitalTwin({ timezone }: { timezone: string }) {
+export function DigitalTwin({ timezone, onCreateTask }: { timezone: string; onCreateTask?: () => void }) {
   const [state, setState] = useState<TwinState | null>(null)
   const [scenario, setScenario] = useState('')
   const [weeklyHours, setWeeklyHours] = useState('')
@@ -81,7 +81,25 @@ export function DigitalTwin({ timezone }: { timezone: string }) {
           <label>What do you want to test?<textarea required minLength={3} maxLength={2000} value={scenario} onChange={event => setScenario(event.target.value)} placeholder="Example: I can study more on weekdays, but I want to keep Sunday free. Which deadlines become risky?" /></label>
           <label className="twin-hours-label">Available study or focus hours each week<input required type="number" min="1" max="112" step="0.5" value={weeklyHours} onChange={event => setWeeklyHours(event.target.value)} placeholder="Set your weekly hours" /><small>When applied, this becomes your future Twin baseline; it does not rewrite existing focus history.</small></label>
           <div className="twin-deadline-editor"><div><strong>Try deadline changes</strong><small>Optional. Leave a task unchanged to keep its current deadline.</small></div>{pending.length ? pending.slice(0, 30).map(task => <label className="twin-deadline-row" key={task.id}><span><strong>{task.title}</strong><small>Current: {localDay(task.due)}</small></span><input aria-label={'Scenario deadline for ' + task.title} type="date" value={deadlineDates[task.id] || ''} onChange={event => setDeadlineDates(current => ({ ...current, [task.id]: event.target.value }))} /></label>) : <p className="twin-empty-inline">No active tasks are saved in this workspace yet.</p>}</div>
-          <button className="primary twin-run-button" disabled={!state || busy || !scenario.trim() || !weeklyHours || Boolean(facts && facts.task_total === 0 && facts.focus_sessions_total === 0)}>{busy ? <><LoaderCircle className="twin-spin" size={17} /> Running four Sarvam analyses…</> : <><Play size={17} /> Simulate workload</>}</button>
+          {(() => {
+            const noHistory = Boolean(facts && facts.task_total === 0 && facts.focus_sessions_total === 0)
+            const hoursValid = Boolean(weeklyHours && Number(weeklyHours) > 0)
+            const disabled = !state || busy || !scenario.trim() || !hoursValid || noHistory
+            const reason = busy ? '' : !state && error
+              ? 'Unable to load workspace records. Refresh to try again.'
+              : !state ? 'Loading your saved workspace records…'
+              : noHistory ? 'Add at least one task or complete a focus session before simulating.'
+              : !scenario.trim() ? 'Describe a scenario above to enable simulation.'
+              : !hoursValid ? 'Enter your available weekly focus hours (at least 1).' : ''
+            return <div className="twin-run-row">
+              <button className="primary twin-run-button" disabled={disabled}>{busy ? <><LoaderCircle className="twin-spin" size={17} /> Running four Sarvam analyses…</> : <><Play size={17} /> Simulate workload</>}</button>
+              {reason && <div className="twin-run-hint" role="status">
+                <span>{reason}</span>
+                {noHistory && onCreateTask && <button type="button" className="text-btn" onClick={onCreateTask}>Create a task <ArrowRight size={14} /></button>}
+                {!state && error && <button type="button" className="text-btn" onClick={() => { setError(''); void refresh().catch(e => setError(e.message)) }}>Retry</button>}
+              </div>}
+            </div>
+          })()}
           <p className="twin-privacy-note">The simulation is saved to your user-scoped workspace history. Tasks change only after you select Apply recommendations.</p>
         </form>
       </section>
@@ -105,6 +123,7 @@ export function DigitalTwin({ timezone }: { timezone: string }) {
       <div className="twin-services-footnote">Sarvam 105B reasoning · EmbeddingGemma 2 retrieval · Sarvam Prism decision scoring · Managed Agent specialist review · {timezone}</div>
     </section>}
 
-    {!result && facts && facts.task_total === 0 && facts.focus_sessions_total === 0 && <div className="twin-empty-data"><Activity size={20} /><div><strong>There is not enough workspace history yet.</strong><p>Create tasks or complete focus sessions first. The Twin uses saved records and does not generate sample activity.</p></div><ArrowRight size={17} /></div>}
+    {!result && !state && error && <div className="twin-empty-data"><AlertTriangle size={20} /><div><strong>Workspace records are currently unavailable.</strong><p>{error}</p></div><button type="button" className="secondary" onClick={() => { setError(''); void refresh().catch(e => setError(e.message)) }}>Retry</button></div>}
+    {!result && facts && facts.task_total === 0 && facts.focus_sessions_total === 0 && <div className="twin-empty-data"><Activity size={20} /><div><strong>There is not enough workspace history yet.</strong><p>Create tasks or complete focus sessions first. The Twin uses saved records and does not generate sample activity.</p></div>{onCreateTask ? <button type="button" className="secondary" onClick={onCreateTask}>Create a task <ArrowRight size={15} /></button> : <ArrowRight size={17} />}</div>}
   </div>
 }

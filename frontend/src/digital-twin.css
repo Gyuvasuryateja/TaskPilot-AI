@@ -3,3 +3,6 @@
 @media(max-width:620px){.twin-heading{align-items:flex-start;flex-direction:column}.twin-live-label{align-self:flex-start}.twin-metrics{grid-template-columns:1fr 1fr;gap:9px}.twin-metric{padding:12px}.twin-comparison-grid{grid-template-columns:1fr}.twin-results-head{flex-direction:column}.twin-prism-choice{width:100%}.twin-deadline-row{grid-template-columns:minmax(0,1fr) 125px}.twin-recommendations article{flex-direction:column;gap:5px}.twin-recommendations article small{white-space:normal}}
 @media(max-width:390px){.twin-metrics{grid-template-columns:1fr}.twin-intro{grid-template-columns:1fr}.twin-intro-icon{width:40px;height:40px}.twin-models{grid-column:auto}.twin-deadline-row{grid-template-columns:1fr}.twin-heading h1{font-size:30px}}
 .twin-no-recommendations{margin:0;color:var(--ink-muted);font-size:12px;line-height:1.45}
+.twin-run-row{display:flex;align-items:center;flex-wrap:wrap;gap:12px}
+.twin-run-hint{display:inline-flex;align-items:center;flex-wrap:wrap;gap:6px;padding:7px 11px;border:1px solid var(--amber-border);border-radius:10px;background:var(--amber-soft);color:var(--amber);font-size:12px;line-height:1.4}
+.twin-run-hint .text-btn{padding:2px 6px;font-size:12px}

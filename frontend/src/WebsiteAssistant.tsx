@@ -26,6 +26,7 @@ export function WebsiteAssistant({ language, speak, speaking, stopSpeaking }: {
   const [error, setError] = useState('')
   const [result, setResult] = useState<Result | null>(null)
   const cancelled = useRef(false)
+  useEffect(() => { setTarget(language) }, [language])
   useEffect(() => () => { cancelled.current = true }, [])
 
   async function analyze(e: React.FormEvent) {
@@ -87,6 +88,7 @@ export function WebsiteAssistant({ language, speak, speaking, stopSpeaking }: {
           {[0.75, 1, 1.25, 1.5, 2].map(rate => <option key={rate} value={rate}>{rate}×{rate === 1 ? ' (Normal)' : ''}</option>)}
         </select></label>
         </div>
+        <p className="website-note">Explanation language defaults to the top-bar AI &amp; voice language and controls only the summary and audio on this page. The app interface stays in English.</p>
         <label className="website-auto"><input type="checkbox" checked={autoRead} disabled={busy}
           onChange={e => setAutoRead(e.target.checked)} /> Read the explanation aloud automatically</label>
         <p className="website-note">Public page links are sent to Gemini for analysis. Login-only pages and content that cannot be retrieved are unsupported.</p>

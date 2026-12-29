@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-    <meta name="theme-color" content="#F8F7F4" />
+    <meta name="theme-color" content="#0B0E14" />
     <meta name="description" content="Personal execution workspace that turns natural-language and voice requests into tasks, actionable steps, focus sessions, and multilingual explanations." />
     <meta property="og:title" content="TaskPilot AI" />
     <meta property="og:description" content="Personal execution workspace that turns natural-language and voice requests into tasks, actionable steps, focus sessions, and multilingual explanations." />
@@ -72,12 +72,12 @@
       (function () {
         try {
           var saved = localStorage.getItem('taskpilot-theme');
-          var theme = saved === 'dark' || saved === 'light' ? saved : 'light';
+          var theme = saved === 'dark' || saved === 'light' ? saved : 'dark';
           document.documentElement.setAttribute('data-theme', theme);
           var meta = document.querySelector('meta[name="theme-color"]');
-          if (meta) meta.setAttribute('content', theme === 'dark' ? '#0E1117' : '#F8F7F4');
+          if (meta) meta.setAttribute('content', theme === 'dark' ? '#0B0E14' : '#F7F8FA');
         } catch (e) {
-          document.documentElement.setAttribute('data-theme', 'light');
+          document.documentElement.setAttribute('data-theme', 'dark');
         }
       })();
     </script>

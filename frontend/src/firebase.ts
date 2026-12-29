@@ -42,16 +42,18 @@ const activeConfig: FirebaseWebConfig | null = hasEnvFirebase
     }
   : firebaseAppletConfig || null
 
+const rawApiUrl = String(env.VITE_API_URL || '').trim().replace(/\/$/, '')
+export const resolvedApiUrl = /^https?:\/\/(localhost|127\.0\.0\.1):8000$/i.test(rawApiUrl) ? '' : rawApiUrl
+
 export const firebaseConfigured = Boolean(
   activeConfig?.apiKey && activeConfig?.projectId && activeConfig?.authDomain,
 )
-export const useClientFirestore = firebaseConfigured && !String(env.VITE_API_URL || '').trim()
+export const hasFirestoreDatabase = Boolean(String(activeConfig?.firestoreDatabaseId || '').trim())
+export const useClientFirestore = firebaseConfigured && hasFirestoreDatabase && !resolvedApiUrl
 
 const app = activeConfig && firebaseConfigured ? initializeApp(activeConfig) : null
-export const db = app
-  ? (activeConfig?.firestoreDatabaseId
-      ? getFirestore(app, activeConfig.firestoreDatabaseId)
-      : getFirestore(app))
+export const db = app && hasFirestoreDatabase
+  ? getFirestore(app, String(activeConfig?.firestoreDatabaseId).trim())
   : null
 export const auth = app ? getAuth(app) : null
 const requireDb = () => {
@@ -82,18 +84,55 @@ export function clearGmailAccessToken(): void {
 export async function connectGmail(): Promise<{ user: User; accessToken: string }> {
   if (!auth) throw new Error('Firebase Authentication is not configured.')
   const current = auth.currentUser
-  if (current?.email) {
-    gmailProvider.setCustomParameters({ prompt: 'consent', login_hint: current.email })
-  } else {
-    gmailProvider.setCustomParameters({ prompt: 'consent select_account' })
+  const provider = new GoogleAuthProvider()
+  for (const scope of SCOPES) {
+    provider.addScope(scope)
   }
-  const result = current && current.providerData.some(p => p.providerId === 'google.com')
-    ? await reauthenticateWithPopup(current, gmailProvider)
-    : await signInWithPopup(auth, gmailProvider)
+  provider.setCustomParameters({
+    prompt: 'consent select_account',
+    ...(current?.email ? { login_hint: current.email } : {}),
+  })
+  cachedGmailAccessToken = null
+  let result
+  if (current && current.providerData.some(p => p.providerId === 'google.com')) {
+    try {
+      result = await reauthenticateWithPopup(current, provider)
+    } catch (reauthErr) {
+      const code = (reauthErr as { code?: string }).code
+      if (
+        code === 'auth/user-mismatch' ||
+        code === 'auth/user-token-expired' ||
+        code === 'auth/invalid-user-token'
+      ) {
+        result = await signInWithPopup(auth, provider)
+      } else {
+        throw reauthErr
+      }
+    }
+  } else {
+    result = await signInWithPopup(auth, provider)
+  }
   const credential = GoogleAuthProvider.credentialFromResult(result)
   const token = credential?.accessToken
   if (!token) {
-    throw new Error('Could not obtain Gmail access permission. Please try again.')
+    throw new Error('Google did not return a Gmail access token. Please allow popups and try again.')
+  }
+  try {
+    const infoRes = await fetch(`https://oauth2.googleapis.com/tokeninfo?access_token=${encodeURIComponent(token)}`)
+    if (infoRes.ok) {
+      const info = (await infoRes.json()) as { scope?: string }
+      const granted = (info.scope || '').split(/\s+/).filter(Boolean)
+      if (!granted.includes('https://www.googleapis.com/auth/gmail.readonly')) {
+        throw new Error(
+          'GMAIL_SCOPE_NOT_GRANTED: Google returned a token without Gmail read-only permission. When the Google consent screen appears, be sure to check the box for "View your email messages and settings" before clicking Continue.',
+        )
+      }
+    }
+  } catch (checkErr) {
+    if (checkErr instanceof Error && checkErr.message.startsWith('GMAIL_SCOPE_NOT_GRANTED:')) {
+      throw new Error(checkErr.message.replace('GMAIL_SCOPE_NOT_GRANTED: ', ''))
+    }
+    // If tokeninfo is unreachable, proceed and let the Gmail API response report the status.
   }
   cachedGmailAccessToken = token
   if (useClientFirestore) {

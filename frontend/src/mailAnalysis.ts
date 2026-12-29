@@ -58,10 +58,24 @@ export interface MailDashboardSummary {
   safeCount: number
 }
 
+export interface ScanInboxResult {
+  emails: AnalyzedEmail[]
+  totalListed: number
+  failedCount: number
+  lastScannedAt: string
+}
+
 export class GmailAuthError extends Error {
   constructor(message = 'Gmail access expired. Please reconnect your Gmail account.') {
     super(message)
     this.name = 'GmailAuthError'
+  }
+}
+
+export class GmailScopeError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = 'GmailScopeError'
   }
 }
 
@@ -163,19 +177,40 @@ function decodeBase64Url(data?: string): string {
   }
 }
 
-function stripHtmlToText(html: string): string {
-  return html
-    .replace(/<style[\s\S]*?<\/style>/gi, ' ')
-    .replace(/<script[\s\S]*?<\/script>/gi, ' ')
-    .replace(/<br\s*\/?>/gi, '\n')
-    .replace(/<\/(?:p|div|li|tr|h[1-6])>/gi, '\n')
-    .replace(/<[^>]+>/g, ' ')
+function decodeHtmlEntities(input: string): string {
+  return input
     .replace(/&nbsp;/gi, ' ')
     .replace(/&amp;/gi, '&')
     .replace(/&lt;/gi, '<')
     .replace(/&gt;/gi, '>')
     .replace(/&quot;/gi, '"')
-    .replace(/&#39;/gi, "'")
+    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/&rsquo;/gi, '\u2019')
+    .replace(/&lsquo;/gi, '\u2018')
+    .replace(/&rdquo;/gi, '\u201d')
+    .replace(/&ldquo;/gi, '\u201c')
+    .replace(/&mdash;/gi, '\u2014')
+    .replace(/&ndash;/gi, '\u2013')
+    .replace(/&hellip;/gi, '\u2026')
+    .replace(/&#x([0-9a-f]+);/gi, (_, hex) => {
+      const code = Number.parseInt(hex, 16)
+      return Number.isFinite(code) && code >= 32 && code <= 0x10ffff ? String.fromCodePoint(code) : ''
+    })
+    .replace(/&#(\d+);/g, (_, dec) => {
+      const code = Number.parseInt(dec, 10)
+      return Number.isFinite(code) && code >= 32 && code <= 0x10ffff ? String.fromCodePoint(code) : ''
+    })
+}
+
+function stripHtmlToText(html: string): string {
+  return decodeHtmlEntities(
+    html
+      .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+      .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+      .replace(/<br\s*\/?>/gi, '\n')
+      .replace(/<\/(?:p|div|li|tr|h[1-6])>/gi, '\n')
+      .replace(/<[^>]+>/g, ' '),
+  )
     .replace(/[ \t]+/g, ' ')
     .replace(/\n{3,}/g, '\n\n')
     .trim()
@@ -186,10 +221,10 @@ function extractBodyAndAttachments(part?: GmailPart): {
   html: string
   attachments: string[]
 } {
-  let plain = ''
+  const plainParts: string[] = []
   let html = ''
   const attachments: string[] = []
-  if (!part) return { plain, html, attachments }
+  if (!part) return { plain: '', html, attachments }
 
   const walk = (node: GmailPart) => {
     const filename = (node.filename || '').trim()
@@ -198,10 +233,11 @@ function extractBodyAndAttachments(part?: GmailPart): {
     }
     const mime = (node.mimeType || '').toLowerCase()
     if (node.body?.data && !filename) {
-      if (mime === 'text/plain' && !plain) {
-        plain = decodeBase64Url(node.body.data)
-      } else if (mime === 'text/html' && !html) {
+      if (mime === 'text/html' && !html) {
         html = decodeBase64Url(node.body.data)
+      } else if (mime === 'text/plain' || (!mime.startsWith('multipart/') && !Array.isArray(node.parts))) {
+        const decoded = decodeBase64Url(node.body.data)
+        if (decoded) plainParts.push(decoded)
       }
     }
     if (Array.isArray(node.parts)) {
@@ -209,7 +245,7 @@ function extractBodyAndAttachments(part?: GmailPart): {
     }
   }
   walk(part)
-  return { plain, html, attachments }
+  return { plain: plainParts.join('\n').trim(), html, attachments }
 }
 
 function parseAuthResults(headerValue: string): AuthCheckResult {
@@ -289,7 +325,7 @@ function analyzeMessage(msg: GmailMessageResponse): AnalyzedEmail {
   const dateIso = dateMs > 0 ? new Date(dateMs).toISOString() : new Date().toISOString()
 
   const { plain, html, attachments } = extractBodyAndAttachments(msg.payload)
-  const snippet = (msg.snippet || '').trim()
+  const snippet = decodeHtmlEntities(msg.snippet || '').replace(/\s+/g, ' ').trim()
   const rawBody = (plain || stripHtmlToText(html) || snippet).trim()
   const bodyText = rawBody.slice(0, 4000)
   const searchable = `${subject}\n${snippet}\n${bodyText.slice(0, 2000)}`
@@ -446,11 +482,57 @@ function queryForPreset(preset: ScanPreset): { q: string; includeSpamTrash: bool
   }
 }
 
-export async function fetchAndAnalyzeEmails(
+async function fetchWithRetry(url: string, accessToken: string): Promise<Response> {
+  const res = await fetch(url, {
+    headers: { Authorization: `Bearer ${accessToken}` },
+  })
+  if (res.status === 429 || res.status === 503) {
+    await new Promise(resolve => setTimeout(resolve, 650))
+    return fetch(url, {
+      headers: { Authorization: `Bearer ${accessToken}` },
+    })
+  }
+  return res
+}
+
+async function parseGmail403Message(res: Response): Promise<string> {
+  let reason = ''
+  let apiMessage = ''
+  try {
+    const payload = (await res.json()) as {
+      error?: {
+        message?: string
+        errors?: Array<{ reason?: string }>
+        details?: Array<{ reason?: string }>
+      }
+    }
+    apiMessage = String(payload?.error?.message || '')
+    reason = String(payload?.error?.details?.[0]?.reason || payload?.error?.errors?.[0]?.reason || '')
+  } catch { /* fall through to generic message */ }
+  if (
+    reason === 'SERVICE_DISABLED' ||
+    reason === 'accessNotConfigured' ||
+    /has not been used in project|API has not been enabled/i.test(apiMessage)
+  ) {
+    return 'Gmail API is not enabled in your Google Cloud project yet. Enable the Gmail API in Google Cloud Console (APIs & Services → Library → Gmail API) and try again.'
+  }
+  if (
+    reason === 'ACCESS_TOKEN_SCOPE_INSUFFICIENT' ||
+    reason === 'insufficientPermissions' ||
+    /insufficient authentication scopes/i.test(apiMessage)
+  ) {
+    return 'Gmail read-only permission was not included on your Google sign-in token. Click Reconnect Gmail and check the box to allow viewing your Gmail messages.'
+  }
+  return apiMessage
+    ? `Gmail refused access (403): ${apiMessage}`
+    : 'Gmail read permission is required. Verify that the Gmail API is enabled and that you checked the Gmail permission box when signing in.'
+}
+
+export async function scanGmailInbox(
   accessToken: string,
   preset: ScanPreset = 'inbox',
   maxResults = 25,
-): Promise<AnalyzedEmail[]> {
+): Promise<ScanInboxResult> {
   const { q, includeSpamTrash } = queryForPreset(preset)
   const listParams = new URLSearchParams({
     maxResults: String(Math.min(30, Math.max(5, maxResults))),
@@ -458,30 +540,32 @@ export async function fetchAndAnalyzeEmails(
   })
   if (includeSpamTrash) listParams.set('includeSpamTrash', 'true')
 
-  const listRes = await fetch(`${GMAIL_API}/messages?${listParams.toString()}`, {
-    headers: { Authorization: `Bearer ${accessToken}` },
-  })
+  const listRes = await fetchWithRetry(`${GMAIL_API}/messages?${listParams.toString()}`, accessToken)
   if (listRes.status === 401) throw new GmailAuthError()
-  if (listRes.status === 403) {
-    throw new Error('Gmail read permission is required. Disconnect and reconnect Gmail to grant access.')
+  if (listRes.status === 403) throw new GmailScopeError(await parseGmail403Message(listRes))
+  if (listRes.status === 429) {
+    throw new Error('Gmail rate limit reached. Wait a moment and click Refresh.')
   }
   if (!listRes.ok) {
     throw new Error(`Gmail returned an error (${listRes.status}). Please try again.`)
   }
   const listJson = (await listRes.json()) as { messages?: Array<{ id: string }> }
   const ids = (listJson.messages || []).map(m => m.id).filter(Boolean)
-  if (ids.length === 0) return []
+  const lastScannedAt = new Date().toISOString()
+  if (ids.length === 0) {
+    return { emails: [], totalListed: 0, failedCount: 0, lastScannedAt }
+  }
 
   const results: AnalyzedEmail[] = []
+  let failedCount = 0
   const batchSize = 5
   for (let i = 0; i < ids.length; i += batchSize) {
     const batch = ids.slice(i, i + batchSize)
     const settled = await Promise.all(
       batch.map(async id => {
-        const res = await fetch(`${GMAIL_API}/messages/${encodeURIComponent(id)}?format=full`, {
-          headers: { Authorization: `Bearer ${accessToken}` },
-        })
+        const res = await fetchWithRetry(`${GMAIL_API}/messages/${encodeURIComponent(id)}?format=full`, accessToken)
         if (res.status === 401) throw new GmailAuthError()
+        if (res.status === 403) throw new GmailScopeError(await parseGmail403Message(res))
         if (!res.ok) return null
         const detail = (await res.json()) as GmailMessageResponse
         return analyzeMessage(detail)
@@ -489,15 +573,31 @@ export async function fetchAndAnalyzeEmails(
     )
     for (const item of settled) {
       if (item) results.push(item)
+      else failedCount += 1
     }
   }
 
-  return results.sort((a, b) => {
+  if (results.length === 0 && failedCount > 0) {
+    throw new Error('Gmail returned messages, but their details could not be loaded. Please try refreshing in a moment.')
+  }
+
+  results.sort((a, b) => {
     const scoreA = Math.max(a.riskScore, a.urgencyScore)
     const scoreB = Math.max(b.riskScore, b.urgencyScore)
     if (scoreB !== scoreA) return scoreB - scoreA
     return b.dateIso.localeCompare(a.dateIso)
   })
+
+  return { emails: results, totalListed: ids.length, failedCount, lastScannedAt }
+}
+
+export async function fetchAndAnalyzeEmails(
+  accessToken: string,
+  preset: ScanPreset = 'inbox',
+  maxResults = 25,
+): Promise<AnalyzedEmail[]> {
+  const result = await scanGmailInbox(accessToken, preset, maxResults)
+  return result.emails
 }
 
 export function summarizeEmails(emails: AnalyzedEmail[]): MailDashboardSummary {

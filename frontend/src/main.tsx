@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { createPortal } from 'react-dom'
 import { onAuthStateChanged, signOut, type User } from 'firebase/auth'
-import { Activity, ArrowDownRight, ArrowRight, AudioLines, BarChart3, Bell, CalendarDays, Check, CheckCircle2, ChevronDown, ChevronRight, Circle, Clock3, Flame, Home, LayoutDashboard, ListChecks, LogOut, Mail, Mic, Moon, Orbit, Plus, RotateCcw, Send, MessageSquareText, Sun, Target, Timer, Volume2, X, ClipboardCheck, BookOpen, Globe, Clapperboard, FileSearch, Settings as SettingsIcon, Menu } from 'lucide-react'
+import { Activity, ArrowDownRight, ArrowRight, AudioLines, BarChart3, Bell, CalendarDays, Check, CheckCircle2, ChevronDown, ChevronRight, Circle, Clock3, Flame, Home, LayoutDashboard, ListChecks, LogOut, Mail, Mic, Moon, Orbit, PanelLeftClose, PanelLeftOpen, Plus, RotateCcw, Send, MessageSquareText, Sparkles, Sun, Target, Timer, Volume2, X, ClipboardCheck, BookOpen, Globe, Clapperboard, FileSearch, Settings as SettingsIcon, Menu } from 'lucide-react'
 import { auth, pauseGuestWork, firebaseUsageUrl, ensureGuestId, guestCache, hydrateGuest, importGuestWorkspace, request, resetGuestWorkspace, setGuestWorkspace, setUserWorkspace, streamRequest, type Task, type FocusLog, type AgentReply } from './api'
 import { clearGmailAccessToken, ensureUserProfile, signInWithGoogle } from './firebase'
 import './style.css'
@@ -22,10 +22,12 @@ import { DigitalTwin } from './DigitalTwin'
 import { Settings } from './Settings'
 import { ResearchReports } from './ResearchReports'
 import { MailIntelligence } from './MailIntelligence'
+import { AnalyticsChartsGrid, OverviewActivityChart } from './DashboardCharts'
 import './research.css'
 import './mobile.css'
+import './saas-theme.css'
 import { WelcomeSite } from './WelcomeSite'
-import { AmbientGlow, ConfettiLayer, CountUp, TiltFrame, fireConfetti, handleSpotlightMove } from './Effects'
+import { AmbientGlow, ConfettiLayer, CountUp, fireConfetti, handleSpotlightMove } from './Effects'
 
 type Page = 'Research reports' | 'Overview' | 'Tasks' | 'Mail Intelligence' | 'Analytics' | 'Settings' | 'Digital Twin' | 'AI agent' | 'Voice assistant' | 'Book Assistant' | 'Website Assistant' | 'Study media'
 const languages = [
@@ -86,7 +88,54 @@ function ReplyText({ text }: { text: string }) {
     : b.kind === 'h' ? <h3 key={i}>{inline(b.lines[0])}</h3> : <p key={i}>{inline(b.lines[0])}</p>)}</div>
 }
 type WorkspaceIdentity = { uid: string; displayName: string | null; email: string | null; firebaseUser?: User; kind?: 'guest' }
-const GUEST_TRIAL_LIMIT_SECONDS = 120
+const GUEST_TRIAL_LIMIT_SECONDS = 300
+
+function SarvamAgentArtwork() {
+  return (
+    <div className="tp-agent-art" aria-hidden="true">
+      <svg viewBox="0 0 360 240" fill="none" xmlns="http://www.w3.org/2000/svg">
+        <defs>
+          <radialGradient id="tpCoreGlow" cx="50%" cy="50%" r="50%">
+            <stop offset="0%" stopColor="var(--accent)" stopOpacity="0.45" />
+            <stop offset="100%" stopColor="var(--accent)" stopOpacity="0" />
+          </radialGradient>
+          <linearGradient id="tpRingGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+            <stop offset="0%" stopColor="var(--accent)" stopOpacity="0.85" />
+            <stop offset="100%" stopColor="var(--teal)" stopOpacity="0.65" />
+          </linearGradient>
+        </defs>
+        <circle cx="180" cy="120" r="96" fill="url(#tpCoreGlow)" />
+        <g className="tp-orbit-slow">
+          <ellipse cx="180" cy="120" rx="112" ry="42" stroke="url(#tpRingGrad)" strokeOpacity="0.45" strokeWidth="1.25" transform="rotate(-18 180 120)" />
+          <circle cx="282" cy="88" r="4" fill="var(--teal)" />
+          <circle cx="80" cy="154" r="3.5" fill="var(--accent)" />
+        </g>
+        <g className="tp-orbit-rev">
+          <ellipse cx="180" cy="120" rx="88" ry="62" stroke="var(--border-strong)" strokeDasharray="5 5" strokeWidth="1.2" transform="rotate(24 180 120)" />
+          <circle cx="238" cy="72" r="3" fill="var(--amber)" />
+        </g>
+        <rect x="112" y="76" width="136" height="88" rx="18" fill="var(--bg-surface)" stroke="var(--border-strong)" strokeWidth="1.25" />
+        <rect x="128" y="94" width="60" height="8" rx="4" fill="var(--accent)" fillOpacity="0.35" />
+        <rect x="128" y="108" width="92" height="6" rx="3" fill="var(--border-strong)" />
+        <g transform="translate(128, 126)">
+          {[0, 12, 24, 36, 48, 60, 72, 84, 96].map((x, idx) => (
+            <rect
+              key={x}
+              className="tp-wave-bar"
+              x={x}
+              y={idx % 3 === 1 ? 2 : idx % 2 === 0 ? 6 : 4}
+              width="5"
+              height={idx % 3 === 1 ? 22 : idx % 2 === 0 ? 14 : 18}
+              rx="2.5"
+              fill={idx % 2 === 0 ? 'var(--accent)' : 'var(--teal)'}
+              style={{ animationDelay: `${idx * 140}ms` }}
+            />
+          ))}
+        </g>
+      </svg>
+    </div>
+  )
+}
 
 function formatTrialTime(seconds: number) {
   const safe = Math.max(0, Math.ceil(seconds))
@@ -104,7 +153,7 @@ function AuthScreen({ onBack, onGuest, theme, onToggleTheme }: { onBack: () => v
       <div className="auth-card-top"><button className="text-btn welcome-back" onClick={onBack}>← Back to TaskPilot</button><button className="icon-btn" aria-label={theme === 'light' ? 'Switch to dark mode' : 'Switch to light mode'} title={theme === 'light' ? 'Dark mode' : 'Light mode'} onClick={onToggleTheme}>{theme === 'light' ? <Moon size={17} /> : <Sun size={17} />}</button></div>
       <Brand /><div className="eyebrow">PERSONAL EXECUTION WORKSPACE</div>
       <h1>Welcome to TaskPilot</h1>
-      <p>Sign in with your Google account to save and sync your workspace, or try Sarvam AI free for 2 minutes as a guest.</p>
+      <p>Sign in with your Google account to save and sync your workspace, or try Sarvam AI free for 5 minutes as a guest.</p>
       <button type="button" className="secondary google-auth-btn" disabled={busy} onClick={async () => {
         setBusy(true); setError('')
         try { await signInWithGoogle() }
@@ -128,7 +177,7 @@ function AuthScreen({ onBack, onGuest, theme, onToggleTheme }: { onBack: () => v
         <span>{busy ? 'Signing in…' : 'Continue with Google'}</span>
       </button>
       {error && <div className="error">{error}</div>}
-      <button type="button" className="text-btn auth-switch guest-switch" onClick={onGuest}>Try free for 2 minutes as guest</button>
+      <button type="button" className="text-btn auth-switch guest-switch" onClick={onGuest}>Try free for 5 minutes as guest</button>
     </div></section>
   </main>
 }
@@ -143,7 +192,7 @@ function App() {
       const saved = localStorage.getItem('taskpilot-theme')
       if (saved === 'dark' || saved === 'light') return saved
     } catch { /* Use the document default when storage is unavailable. */ }
-    return document.documentElement.getAttribute('data-theme') === 'dark' ? 'dark' : 'light'
+    return document.documentElement.getAttribute('data-theme') === 'light' ? 'light' : 'dark'
   })
   const toggleTheme = useCallback(() => setTheme(current => current === 'light' ? 'dark' : 'light'), [])
   useEffect(() => {
@@ -183,7 +232,7 @@ function App() {
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme)
     const meta = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]')
-    if (meta) meta.setAttribute('content', theme === 'dark' ? '#0E1117' : '#F8F7F4')
+    if (meta) meta.setAttribute('content', theme === 'dark' ? '#0B0E14' : '#F7F8FA')
     try { localStorage.setItem('taskpilot-theme', theme) } catch { /* Theme still applies for this session. */ }
   }, [theme])
   let screen: React.ReactNode
@@ -293,6 +342,16 @@ function Workspace({ user, mode, guestId, initialPage, theme, onToggleTheme, onO
     return () => { active = false; window.removeEventListener('taskpilot:key-updated', check) }
   }, [mode, user.uid])
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false)
+  const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => {
+    try { return localStorage.getItem('taskpilot-sidebar-collapsed') === 'true' } catch { return false }
+  })
+  const toggleSidebar = useCallback(() => {
+    setSidebarCollapsed(prev => {
+      const next = !prev
+      try { localStorage.setItem('taskpilot-sidebar-collapsed', String(next)) } catch { /* Optional preference */ }
+      return next
+    })
+  }, [])
   useEffect(() => {
     if (!mobileMenuOpen) return
     const close = (event: KeyboardEvent) => { if (event.key === 'Escape') setMobileMenuOpen(false) }
@@ -303,7 +362,9 @@ function Workspace({ user, mode, guestId, initialPage, theme, onToggleTheme, onO
   }, [mobileMenuOpen])
   const [page, setPage] = useState<Page>(initialPage); const [tasks, setTasks] = useState<Task[]>([])
   const [logs, setLogs] = useState<FocusLog[]>([]); const [error, setError] = useState('')
-  const [loaded, setLoaded] = useState(false); const [modal, setModal] = useState(false)
+  const [loaded, setLoaded] = useState(false); const [tasksLoaded, setTasksLoaded] = useState(false); const [logsLoaded, setLogsLoaded] = useState(false)
+  const [tasksError, setTasksError] = useState(''); const [logsError, setLogsError] = useState('')
+  const [modal, setModal] = useState(false)
   const [resetPrompt, setResetPrompt] = useState(false); const [importPrompt, setImportPrompt] = useState(false); const [importBusy, setImportBusy] = useState(false)
   const [notice, setNotice] = useState(''); const [lang, setLang] = useState('en-IN')
   const [recording, setRecording] = useState(false); const recorder = useRef<MediaRecorder | null>(null)
@@ -361,8 +422,10 @@ function Workspace({ user, mode, guestId, initialPage, theme, onToggleTheme, onO
         request<{ id: string; message: string }[]>('/reminders'),
       ])
       setLoaded(true)
-      if (taskResult.status === 'fulfilled') setTasks(taskResult.value)
-      if (logResult.status === 'fulfilled') setLogs(logResult.value)
+      if (taskResult.status === 'fulfilled') { setTasks(taskResult.value); setTasksLoaded(true); setTasksError('') }
+      else setTasksError(taskResult.reason instanceof Error ? taskResult.reason.message : 'Unable to load tasks.')
+      if (logResult.status === 'fulfilled') { setLogs(logResult.value); setLogsLoaded(true); setLogsError('') }
+      else setLogsError(logResult.reason instanceof Error ? logResult.reason.message : 'Unable to load focus history.')
       const failed = [taskResult, logResult, reminderResult].find(r => r.status === 'rejected')
       if (failed?.status === 'rejected') setError(failed.reason instanceof Error ? failed.reason.message : 'Workspace refresh failed.')
       else setError(previous => /^(Cannot reach TaskPilot’s backend|Workspace storage |Workspace refresh failed|The backend took too long)/.test(previous) ? '' : previous)
@@ -566,19 +629,26 @@ function Workspace({ user, mode, guestId, initialPage, theme, onToggleTheme, onO
         const part = chars.splice(0, count).join('').trim()
         if (part) parts.push(part)
       }
-      type Prepared = { audio: HTMLAudioElement } | { error: Error }
+      type Prepared = { audio: HTMLAudioElement; url: string } | { error: Error }
       const prepared = new Map<number, Promise<Prepared>>()
+      const base64ToBlobUrl = (base64: string) => {
+        const binary = atob(base64)
+        const bytes = new Uint8Array(binary.length)
+        for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i)
+        return URL.createObjectURL(new Blob([bytes], { type: 'audio/wav' }))
+      }
       const prepare = (index: number) => {
         if (index >= parts.length || prepared.has(index)) return
         prepared.set(index, request<{ audio: string }>('/speak', {
           text: parts[index], language: speechLanguage, style: voiceStyle
         }).then(r => {
-          const audio = new Audio('data:audio/wav;base64,' + r.audio)
+          const url = base64ToBlobUrl(r.audio)
+          const audio = new Audio(url)
           audio.preload = 'auto'
           audio.volume = Math.max(0, Math.min(1, volume))
           audio.playbackRate = Math.max(0.5, Math.min(2, speed))
           audio.preservesPitch = true
-          return { audio } as Prepared
+          return { audio, url } as Prepared
         }).catch(e => ({ error: e instanceof Error ? e : new Error('Audio generation failed') } as Prepared)))
       }
       // Generate upcoming chunks while the current one is playing.
@@ -586,18 +656,22 @@ function Workspace({ user, mode, guestId, initialPage, theme, onToggleTheme, onO
       for (let i = 0; i < parts.length && run === speechRun.current; i++) {
         const item = await prepared.get(i)!
         prepared.delete(i)
-        if (run !== speechRun.current) return
+        if (run !== speechRun.current) { if (!('error' in item)) URL.revokeObjectURL(item.url); return }
         if ('error' in item) throw item.error
         const a = item.audio
         prepare(i + 3)
         audioRef.current = a
-        const finished = new Promise<boolean>((resolve, reject) => {
-          a.onended = () => resolve(true)
-          a.onpause = () => { if (!a.ended) resolve(false) }
-          a.onerror = () => reject(new Error('Audio playback failed'))
-        })
-        const [, endedNormally] = await Promise.all([a.play(), finished])
-        if (!endedNormally) break
+        try {
+          const finished = new Promise<boolean>((resolve, reject) => {
+            a.onended = () => resolve(true)
+            a.onpause = () => { if (!a.ended) resolve(false) }
+            a.onerror = () => reject(new Error('Audio playback failed'))
+          })
+          const [, endedNormally] = await Promise.all([a.play(), finished])
+          if (!endedNormally) break
+        } finally {
+          URL.revokeObjectURL(item.url)
+        }
       }
     } catch (e) {
       if (run === speechRun.current) setError((e as Error).name === 'NotAllowedError'
@@ -629,11 +703,20 @@ function Workspace({ user, mode, guestId, initialPage, theme, onToggleTheme, onO
           void request('/tasks/' + t.id, { priority: triageResults[t.id].priority }, 'PATCH').then(refresh).catch(e => setError(e.message))
         }}>Apply</button></div>}
     </div>}
-  </div>)}</div> : <div className="empty"><ListChecks size={24} /><strong>No tasks here yet</strong><span>Create a task or ask the agent to plan one.</span></div>
-  return <><div inert={guestPaused} className={mobileMenuOpen ? 'shell mobile-menu-open' : 'shell'}>
+  </div>)}</div> : tasksError && !tasksLoaded
+    ? <div className="empty"><Circle size={24} /><strong>Tasks unavailable</strong><span>{tasksError}</span><button className="text-btn" onClick={() => { setError(''); void refresh() }}>Retry</button></div>
+    : !loaded ? <div className="tp-skeleton-stack" aria-busy="true" aria-label="Loading tasks"><div className="tp-skeleton is-tall" /><div className="tp-skeleton is-tall" /><div className="tp-skeleton is-tall" /></div>
+    : <div className="empty"><ListChecks size={24} /><strong>No tasks here yet</strong><span>Create a task or ask the agent to plan one.</span></div>
+  return <><div inert={guestPaused} className={['shell', mobileMenuOpen ? 'mobile-menu-open' : '', sidebarCollapsed ? 'sidebar-collapsed' : ''].filter(Boolean).join(' ')}>
     {mode === 'guest' && !guestPaused && <GuestUsageTracker guestId={guestId} onPause={pause} onTick={setGuestSecondsLeft} />}
     {mobileMenuOpen && <button className="mobile-menu-backdrop" aria-label="Close navigation" onClick={() => setMobileMenuOpen(false)} />}
-    <aside id="workspace-sidebar" className="sidebar"><Brand />
+    <aside id="workspace-sidebar" className="sidebar">
+      <div className="sidebar-top-row">
+        <Brand />
+        <button type="button" className="icon-btn sidebar-collapse-btn" onClick={toggleSidebar} aria-label={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'} title={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}>
+          {sidebarCollapsed ? <PanelLeftOpen size={17} /> : <PanelLeftClose size={17} />}
+        </button>
+      </div>
       <button className="mobile-menu-close icon-btn" aria-label="Close navigation" onClick={() => setMobileMenuOpen(false)}><X size={20} /></button><div className="voice-agent-host" aria-hidden="true"><VoiceAgentControl language={lang} userId={user.uid} onScheduleCommand={async (text, options) => {
         const requireScheduled = Boolean(options?.requireScheduled)
         const result = await request<AgentReply>('/agent', { message: text, timezone: zone, response_language: lang, require_scheduled: requireScheduled })
@@ -646,16 +729,17 @@ function Workspace({ user, mode, guestId, initialPage, theme, onToggleTheme, onO
         }
         return { message: (requireScheduled ? 'No schedule was saved. ' : 'No task was changed. ') + result.reply, needsClarification: /[?？]/.test(result.reply) }
       }} /></div><div className="side-label">WORKSPACE</div>
-      <nav>{workspaceNav.map(({ name, icon: Icon }) => <button key={name} className={page === name ? 'nav active' : 'nav'} onClick={() => { setPage(name); setMobileMenuOpen(false) }}><Icon size={19} />{name}{name === 'Tasks' && pending.length > 0 && <span className="nav-count">{pending.length}</span>}{page === name && <ChevronRight className="nav-arrow" size={15} />}</button>)}</nav>
-      <div className="side-label assistant-label">ASSISTANTS WITH VOICE</div>
-      <nav>{assistantNav.map(({ name, icon: Icon }) => <button key={name} className={page === name ? 'nav active' : 'nav'} onClick={() => { setPage(name); setMobileMenuOpen(false); if (name === 'Voice assistant') window.dispatchEvent(new Event('taskpilot:open-voice')) }}><Icon size={19} />{name}{page === name && <ChevronRight className="nav-arrow" size={15} />}</button>)}</nav>
+      <nav>{workspaceNav.map(({ name, icon: Icon }) => <button key={name} title={name} className={page === name ? 'nav active' : 'nav'} onClick={() => { setPage(name); setMobileMenuOpen(false) }}><Icon size={18} /><span className="nav-label">{name}</span>{name === 'Tasks' && pending.length > 0 && <span className="nav-count">{pending.length}</span>}{page === name && <ChevronRight className="nav-arrow" size={14} />}</button>)}</nav>
+      <div className="side-label assistant-label">ASSISTANTS</div>
+      <nav>{assistantNav.map(({ name, icon: Icon }) => <button key={name} title={name} className={page === name ? 'nav active' : 'nav'} onClick={() => { setPage(name); setMobileMenuOpen(false); if (name === 'Voice assistant') window.dispatchEvent(new Event('taskpilot:open-voice')) }}><Icon size={18} /><span className="nav-label">{name}</span>{page === name && <ChevronRight className="nav-arrow" size={14} />}</button>)}</nav>
       {mode === 'guest' ? <div className="side-bottom guest-side-bottom">
-        <div className="avatar">G</div><div className="user-info"><strong>Guest trial</strong><span>{formatTrialTime(guestSecondsLeft)} left</span></div>
+        <div className="avatar" title={`Guest trial · ${formatTrialTime(guestSecondsLeft)} left`}>G</div><div className="user-info"><strong>Guest trial</strong><span>{formatTrialTime(guestSecondsLeft)} of 5:00 left</span></div>
+        <div className={'guest-trial-meter ' + (guestSecondsLeft <= 60 ? 'is-low' : '')} role="progressbar" aria-valuenow={guestSecondsLeft} aria-valuemin={0} aria-valuemax={GUEST_TRIAL_LIMIT_SECONDS} aria-label="Guest trial remaining time"><span style={{ width: `${Math.max(0, Math.min(100, (guestSecondsLeft / GUEST_TRIAL_LIMIT_SECONDS) * 100))}%` }} /></div>
         <button className="text-btn" onClick={onOpenAuth}>Sign in with Google</button>
         <button className="text-btn guest-reset" onClick={() => setResetPrompt(true)}><RotateCcw size={14} /> Reset data</button>
         <button className="text-btn guest-home" onClick={onHome}><Home size={14} /> Home</button>
       </div> : <div className="side-bottom">
-        <button className="account-sidebar-button" onClick={() => openSettings('account')} aria-label="Open My account"><span className="avatar">{(user.displayName || 'U')[0].toUpperCase()}</span><span className="user-info"><strong>{user.displayName || 'My account'}</strong><span>My account</span></span></button>
+        <button className="account-sidebar-button" title={user.displayName || 'My account'} onClick={() => openSettings('account')} aria-label="Open My account"><span className="avatar">{(user.displayName || 'U')[0].toUpperCase()}</span><span className="user-info"><strong>{user.displayName || 'My account'}</strong><span>My account</span></span></button>
         <button className="icon-btn" title="Home" aria-label="Home" onClick={onHome}><Home size={17} /></button>
         <button className="icon-btn" title="Sign out" aria-label="Sign out" onClick={onSignOut}><LogOut size={17} /></button>
       </div>}
@@ -663,7 +747,7 @@ function Workspace({ user, mode, guestId, initialPage, theme, onToggleTheme, onO
     <main className="main"><header className="topbar">
       <button className="mobile-menu-trigger icon-btn" aria-label="Open navigation" aria-controls="workspace-sidebar" aria-expanded={mobileMenuOpen} onClick={() => setMobileMenuOpen(true)}><Menu size={20} /></button>
       <div className="crumb">Workspace <ChevronRight size={15} /> <strong>{page}</strong></div>
-      <div className="top-actions"><label className="language-label" htmlFor="workspace-language">Language</label><select id="workspace-language" value={lang} onChange={e => setLang(e.target.value)} aria-label="Voice language">{languageOptions()}</select>
+      <div className="top-actions"><label className="language-label" htmlFor="workspace-language" title="Sets the default language for AI replies, voice sessions, translations, and audio tools. The app interface stays in English.">AI &amp; voice language</label><select id="workspace-language" value={lang} onChange={e => setLang(e.target.value)} title="Sets the default language for AI replies, voice sessions, translations, and audio tools. The app interface stays in English." aria-label="AI and voice language (interface stays in English)">{languageOptions()}</select>
       <button className="icon-btn theme-toggle" title={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'} aria-label={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'} onClick={onToggleTheme}>{theme === 'dark' ? <Sun size={18} /> : <Moon size={18} />}</button>
       <button className="icon-btn" title="Notification settings" aria-label="Notification settings" onClick={() => openSettings('notifications')}><Bell size={19} /></button></div>
       <button className="icon-btn mobile-signout" title={mode === 'guest' ? 'Home' : 'Sign out'} aria-label={mode === 'guest' ? 'Home' : 'Sign out'} onClick={mode === 'guest' ? onHome : onSignOut}>{mode === 'guest' ? <Home size={17} /> : <LogOut size={17} />}</button>
@@ -680,22 +764,48 @@ function Workspace({ user, mode, guestId, initialPage, theme, onToggleTheme, onO
       {needsSarvamKey && page !== 'Settings' && <div className="notice" role="status"><span>Add your personal Sarvam API key to unlock AI features.</span><button className="text-btn" onClick={() => setPage('Settings')}>Open Settings</button></div>}
       <div key={page} className="fx-page-enter">
       {page === 'Overview' && <>
-        <div className="heading"><div><div className="eyebrow"><span className="dot" /> EXECUTION OVERVIEW</div><h1>Your command center</h1><p>Plan clearly. Focus deeply. Get things done.</p></div>
-          <button className="primary" onClick={() => setModal(true)}><Plus size={18} /> New task</button></div>
-        <section className="hero fx-spotlight" onPointerMove={handleSpotlightMove}><div className="hero-content"><div className="hero-tag"><MessageSquareText size={14} /> SARVAM AI AGENT</div>
-          <h2>From intention to execution.</h2><p>Tell your agent what you need to accomplish. It can plan, prioritize and schedule your work.</p>
-          <button className="hero-btn" onClick={() => setPage('AI agent')}>Open AI agent <ArrowRight size={17} /></button></div>
-          <TiltFrame className="hero-media"><img src="/images/hero-studio.jpg" alt="Warm illustrated studio desk with a planning journal, lamp and plants" /></TiltFrame>
+        <div className="heading"><div><div className="eyebrow">EXECUTION OVERVIEW</div><h1>Your command center</h1><p>Plan clearly. Focus deeply. Move work forward in your language.</p></div>
+          <button className="primary" onClick={() => setModal(true)}><Plus size={17} /> New task</button></div>
+        <section className="hero tp-agent-hero fx-spotlight" onPointerMove={handleSpotlightMove}>
+          <div className="hero-content">
+            <div className="tp-hero-kicker"><Sparkles size={14} /> SARVAM AI AGENT</div>
+            <h2>From intention to execution.</h2>
+            <p>Describe goals by voice or text. TaskPilot breaks them into actionable steps, prioritizes deadlines, and schedules focus blocks across 11 languages.</p>
+            <div className="tp-hero-actions">
+              <button className="hero-btn" onClick={() => setPage('AI agent')}>Open AI agent <ArrowRight size={16} /></button>
+              <button className="secondary" onClick={() => { setPage('Voice assistant'); window.dispatchEvent(new Event('taskpilot:open-voice')) }}><AudioLines size={15} /> Live voice</button>
+            </div>
+          </div>
+          <SarvamAgentArtwork />
         </section>
-        <div className="section-label snapshot-label"><div><div className="eyebrow">WORKSPACE METRICS</div><h2>Performance snapshot</h2></div><span>All time</span></div>
+        <div className="section-label snapshot-label"><div><div className="eyebrow">WORKSPACE METRICS</div><h2>Performance snapshot</h2></div><span>{tasksLoaded ? `${tasks.length} total tasks` : 'All time'}</span></div>
         <div className="stats">
-          {[{ icon: CheckCircle2, name: 'Completed', value: completed.length, color: 'mint' }, { icon: ListChecks, name: 'Pending', value: pending.length, color: 'violet' },
-            { icon: Flame, name: 'Current streak', value: streak + ' days', color: 'amber' }, { icon: Timer, name: 'Focus time', value: focusMinutes + ' min', color: 'blue' }].map(({ icon: Icon, name, value, color }) =>
-            <div className="stat fx-spotlight" key={name} onPointerMove={handleSpotlightMove}><div className={'stat-icon ' + color}><Icon size={20} /></div><span>{name}</span><strong>{loaded ? <CountUp value={typeof value === 'number' ? value : Number.parseInt(value, 10)} suffix={name === 'Current streak' ? ' days' : name === 'Focus time' ? ' min' : ''} /> : '—'}</strong></div>)}
+          {([
+            { icon: CheckCircle2, name: 'Completed', value: completed.length, color: 'mint', ok: tasksLoaded, foot: tasks.length ? `${Math.round(completed.length / tasks.length * 100)}% completion rate` : 'Complete your first task' },
+            { icon: ListChecks, name: 'Pending', value: pending.length, color: 'violet', ok: tasksLoaded, foot: todayTasks.length ? `${todayTasks.length} due today` : 'No items due today' },
+            { icon: Flame, name: 'Current streak', value: streak + ' days', color: 'amber', ok: tasksLoaded, foot: streak > 0 ? 'Keep the momentum' : 'Finish a task to start' },
+            { icon: Timer, name: 'Focus time', value: focusMinutes + ' min', color: 'blue', ok: logsLoaded, foot: `${logs.length} logged session${logs.length === 1 ? '' : 's'}` },
+          ]).map(({ icon: Icon, name, value, color, ok, foot }) =>
+            <div className="stat fx-spotlight" key={name} onPointerMove={handleSpotlightMove}>
+              <div className={'stat-icon ' + color}><Icon size={19} /></div>
+              <span>{name}</span>
+              <strong>{ok ? <CountUp value={typeof value === 'number' ? value : Number.parseInt(value, 10)} suffix={name === 'Current streak' ? ' days' : name === 'Focus time' ? ' min' : ''} /> : '—'}</strong>
+              <small className="tp-stat-foot">{ok ? foot : 'Loading…'}</small>
+            </div>)}
         </div>
+        <section className="panel tp-overview-chart-panel">
+          <div className="panel-head">
+            <div><div className="eyebrow">ACTIVITY TREND</div><h2>Weekly execution &amp; focus</h2></div>
+            <button className="text-btn" onClick={() => setPage('Analytics')}>Full analytics <ArrowRight size={15} /></button>
+          </div>
+          <OverviewActivityChart tasks={tasks} logs={logs} />
+        </section>
         <div className="lower-grid"><section className="panel"><div className="panel-head"><div><div className="eyebrow">WORK QUEUE</div><h2>Upcoming tasks</h2></div><button className="text-btn" onClick={() => setPage('Tasks')}>View all <ArrowRight size={15} /></button></div>{taskList(sorted.slice(0, 5))}</section>
           <section className="panel"><div className="panel-head"><div><div className="eyebrow">TODAY</div><h2>Schedule</h2></div><CalendarDays size={20} /></div>
-            {todayTasks.length ? todayTasks.map(t => <div className="schedule-item" key={t.id}><span className="schedule-line" /><div><strong>{t.title}</strong><span>{dateText(t.scheduled || t.due)}</span></div></div>) : <div className="empty"><CalendarDays size={24} /><strong>Nothing scheduled today</strong><span>Ask the agent to schedule your work.</span></div>}
+            {todayTasks.length ? todayTasks.map(t => <div className="schedule-item" key={t.id}><span className="schedule-time">{dateText(t.scheduled || t.due)}</span><div><strong>{t.title}</strong><span className={'priority-text ' + t.priority}>{t.priority} priority</span></div></div>)
+              : tasksError && !tasksLoaded ? <div className="empty"><CalendarDays size={24} /><strong>Schedule unavailable</strong><span>{tasksError}</span><button className="text-btn" onClick={() => { setError(''); void refresh() }}>Retry</button></div>
+              : !loaded ? <div className="tp-skeleton-stack" aria-busy="true"><div className="tp-skeleton is-tall" /><div className="tp-skeleton is-tall" /></div>
+              : <div className="empty"><CalendarDays size={24} /><strong>Nothing scheduled today</strong><span>Ask the agent to schedule your work.</span></div>}
           </section></div>
       </>}
       {page === 'Tasks' && <><div className="heading"><div><div className="eyebrow">WORK QUEUE</div><h1>Tasks</h1><p>Your plans, steps and priorities.</p></div><button className="primary" onClick={() => setModal(true)}><Plus size={18} /> New task</button></div>
@@ -707,7 +817,7 @@ function Workspace({ user, mode, guestId, initialPage, theme, onToggleTheme, onO
               <option value="all">All priorities</option><option value="high">High</option><option value="medium">Medium</option><option value="low">Low</option>
             </select>
           </div>
-          <div className="results-label">{filtered.length} of {tasks.length} tasks</div>
+          <div className="results-label">{tasksError && !tasksLoaded ? 'Tasks unavailable' : `${filtered.length} of ${tasks.length} tasks`}</div>
           {filtered.length ? taskList(filtered, true) : tasks.length
             ? <div className="empty"><strong>No matching tasks</strong><button className="text-btn" onClick={() => { setQuery(''); setStatusFilter('all'); setPriorityFilter('all') }}>Clear filters</button></div>
             : taskList([], true)}
@@ -757,7 +867,7 @@ function Workspace({ user, mode, guestId, initialPage, theme, onToggleTheme, onO
         </details>
         <section className="panel agent-panel">
           <div className="agent-header"><div><div className="eyebrow">CONVERSATION</div><h2>Execution workspace</h2></div><span className="agent-model">Sarvam 105B</span></div>
-          <div className="voice-settings"><label htmlFor="reply-language">Reply language</label><select id="reply-language" value={responseLanguage} onChange={e => setResponseLanguage(e.target.value)}><option value="auto">Auto-detect</option>{languageOptions()}</select><label htmlFor="voice-style">Voice delivery</label><select id="voice-style" value={voiceStyle} onChange={e => setVoiceStyle(e.target.value as typeof voiceStyle)}><option value="calm">Calm</option><option value="standard">Standard</option><option value="expressive">Expressive</option></select><span>Bulbul Pro · Auto-detects native scripts. Select a reply language for Marathi or romanized text.</span></div><div className="chat-log" ref={chatLog} aria-live="polite">{!conversation.length && <div className="empty"><MessageSquareText size={28} /><strong>What would you like to accomplish?</strong><span>Choose a prompt to edit before sending.</span>
+          <div className="voice-settings"><label htmlFor="reply-language">Reply language</label><select id="reply-language" value={responseLanguage} onChange={e => setResponseLanguage(e.target.value)}><option value="auto">Auto-detect</option>{languageOptions()}</select><label htmlFor="voice-style">Voice delivery</label><select id="voice-style" value={voiceStyle} onChange={e => setVoiceStyle(e.target.value as typeof voiceStyle)}><option value="calm">Calm</option><option value="standard">Standard</option><option value="expressive">Expressive</option></select><span>Controls agent replies and voice only; app menus stay in English. Auto-detects native scripts.</span></div><div className="chat-log" ref={chatLog} aria-live="polite">{!conversation.length && <div className="empty"><MessageSquareText size={28} /><strong>What would you like to accomplish?</strong><span>Choose a prompt to edit before sending.</span>
           <div className="prompt-chips">{['Plan my week', 'Break a project into steps', 'Schedule a focus session'].map(s => <button key={s} onClick={() => { setAgentText(s); composeInput.current?.focus() }}>{s}</button>)}</div></div>}
           {conversation.map((m, i) => <div className={'bubble ' + m.role} key={i}><div className="bubble-label">{m.role === 'agent' ? 'TaskPilot' : 'You'}</div>{m.role === 'agent' ? <ReplyText text={m.text} /> : <p>{m.text}</p>}{m.role === 'agent' && !busy && <button className="text-btn" disabled={speaking} onClick={() => void speak(m.text, m.language || lang)}><Volume2 size={15} /> Read aloud</button>}</div>)}
           {busy && <div className="muted">Working…</div>}</div>
@@ -768,11 +878,11 @@ function Workspace({ user, mode, guestId, initialPage, theme, onToggleTheme, onO
             <button className="primary" disabled={busy || !agentText.trim()}><Send size={17} /> Send</button></form>
           {recording && <p className="muted">Recording… tap the microphone to stop (up to 30 seconds).</p>}
         </section></>}
-      {page === 'Digital Twin' && <DigitalTwin timezone={zone} />}
+      {page === 'Digital Twin' && <DigitalTwin timezone={zone} onCreateTask={() => setModal(true)} />}
       {page === 'Settings' && <Settings account={user} onSignIn={onOpenAuth} />}
       {page === 'Research reports' && <ResearchReports timezone={zone} language={lang} guest={mode === 'guest'} onSignIn={onOpenAuth} />}
       {page === 'Mail Intelligence' && <MailIntelligence accessMode={mode} userEmail={user.email} onOpenAuth={onOpenAuth} onTaskCreated={refresh} />}
-      {page === 'Analytics' && <Analytics tasks={tasks} logs={logs} streak={streak} />}
+      {page === 'Analytics' && <Analytics tasks={tasks} logs={logs} streak={streak} tasksLoaded={tasksLoaded} logsLoaded={logsLoaded} tasksError={tasksError} logsError={logsError} onRetry={() => { setError(''); void refresh() }} />}
       </div>
     </div></main>
     <FloatingBot
@@ -824,7 +934,7 @@ function Workspace({ user, mode, guestId, initialPage, theme, onToggleTheme, onO
   </div>
     {guestPaused && createPortal(<div className="overlay"><div className="modal" role="dialog" aria-modal="true" aria-labelledby="guest-pause-title">
       <div className="eyebrow">FREE TRIAL ENDED</div><h2 id="guest-pause-title">Sign in with Google to continue</h2>
-      <p>You have used your 2-minute free Sarvam AI trial. Sign in with Google to keep using your workspace.</p>
+      <p>You have used your 5-minute free Sarvam AI trial. Sign in with Google to keep using your workspace.</p>
       <div className="button-row modal-actions"><button className="primary" onClick={onOpenAuth}>Continue with Google</button>
       <button className="secondary" onClick={onHome}>Back to home</button></div>
     </div></div>, document.body)}
@@ -843,7 +953,7 @@ function TaskModal({ close, saved }: { close: () => void; saved: () => Promise<v
     } catch (e) { setError((e as Error).message) } finally { setBusy(false) }
   }
   return <div className="overlay" onMouseDown={close}><div className="modal" role="dialog" aria-modal="true" aria-label="New task" onMouseDown={e => e.stopPropagation()}>
-    <div className="panel-head"><div><div className="eyebrow">WORK QUEUE</div><h2>Create a task</h2></div><button className="icon-btn" onClick={close}><X size={18} /></button></div>
+    <div className="panel-head"><div><div className="eyebrow">WORK QUEUE</div><h2>Create a task</h2></div><button type="button" className="icon-btn" aria-label="Close modal" onClick={close}><X size={18} /></button></div>
     <form onSubmit={submit}><label>Task name<input autoFocus required maxLength={200} value={title} onChange={e => setTitle(e.target.value)} placeholder="What needs to get done?" /></label>
       <label>Priority<select value={priority} onChange={e => setPriority(e.target.value)}><option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option></select></label>
       <label>Deadline<input type="datetime-local" value={due} onChange={e => setDue(e.target.value)} /></label>
@@ -851,23 +961,16 @@ function TaskModal({ close, saved }: { close: () => void; saved: () => Promise<v
       {error && <div className="error">{error}</div>}<button className="primary" disabled={busy}><Plus size={17} /> Create task</button>
     </form></div></div>
 }
-function Analytics({ tasks, logs, streak }: { tasks: Task[]; logs: FocusLog[]; streak: number }) {
-  const days = useMemo(() => Array.from({ length: 7 }, (_, i) => {
-    const d = new Date(); d.setDate(d.getDate() - 6 + i)
-    return { label: d.toLocaleDateString([], { weekday: 'short' }), count: tasks.filter(t => t.completed && day(t.completed) === day(d)).length }
-  }), [tasks])
+function Analytics({ tasks, logs, streak, tasksLoaded, logsLoaded, tasksError, logsError, onRetry }: { tasks: Task[]; logs: FocusLog[]; streak: number; tasksLoaded: boolean; logsLoaded: boolean; tasksError: string; logsError: string; onRetry: () => void }) {
   const complete = tasks.filter(t => t.status === 'completed').length
-  const max = Math.max(1, ...days.map(d => d.count))
-  return <><div className="heading"><div><div className="eyebrow">PERFORMANCE</div><h1>Productivity analytics</h1><p>See how your work is progressing.</p></div></div>
-    <div className="stats">{[{ icon: Target, name: 'Completion rate', value: (tasks.length ? Math.round(complete / tasks.length * 100) : 0) + '%', color: 'mint' },
-      { icon: CheckCircle2, name: 'Completed', value: complete, color: 'violet' }, { icon: Flame, name: 'Current streak', value: streak + ' days', color: 'amber' },
-      { icon: Timer, name: 'Focus minutes', value: Math.round(logs.reduce((s, l) => s + l.seconds, 0) / 60), color: 'blue' }].map(({ icon: Icon, name, value, color }) =>
-      <div className="stat" key={name}><div className={'stat-icon ' + color}><Icon size={20} /></div><span>{name}</span><strong>{value}</strong></div>)}</div>
-    <section className="panel analytics-chart"><div className="panel-head"><div><div className="eyebrow">LAST 7 DAYS</div><h2>Completed tasks</h2></div><BarChart3 size={20} /></div>
-      <div className="chart" role="img" aria-label={days.map(d => d.label + ': ' + d.count + ' completed').join(', ')}>
-        {days.map((d, i) => <div className="bar-col" key={i}><div className="bar-track"><span>{d.count}</span>
-          <div className="bar" style={{ height: (d.count / max * 100) + '%', '--bar-delay': i * 55 + 'ms' } as React.CSSProperties} /></div><small>{d.label}</small></div>)}</div>
-    </section>
+  const loadErr = (tasksError && !tasksLoaded ? tasksError : '') || (logsError && !logsLoaded ? logsError : '')
+  return <><div className="heading"><div><div className="eyebrow">PERFORMANCE</div><h1>Productivity analytics</h1><p>Interactive breakdown of your completions, priorities, and deep-work focus.</p></div></div>
+    {loadErr && <div className="error banner" role="alert">Some analytics data could not be loaded: {loadErr}<button className="text-btn" onClick={onRetry}>Retry</button></div>}
+    <div className="stats">{[{ icon: Target, name: 'Completion rate', value: tasksLoaded ? (tasks.length ? Math.round(complete / tasks.length * 100) : 0) + '%' : '—', color: 'mint' },
+      { icon: CheckCircle2, name: 'Completed', value: tasksLoaded ? complete : '—', color: 'violet' }, { icon: Flame, name: 'Current streak', value: tasksLoaded ? streak + ' days' : '—', color: 'amber' },
+      { icon: Timer, name: 'Focus minutes', value: logsLoaded ? Math.round(logs.reduce((s, l) => s + l.seconds, 0) / 60) : '—', color: 'blue' }].map(({ icon: Icon, name, value, color }) =>
+      <div className="stat" key={name}><div className={'stat-icon ' + color}><Icon size={19} /></div><span>{name}</span><strong>{value}</strong></div>)}</div>
+    <AnalyticsChartsGrid tasks={tasks} logs={logs} />
     <section className="panel analytics-note"><div className="eyebrow">SCHEDULING</div><h2>Missed focus slots</h2>
       <p>{tasks.reduce((n, t) => n + (t.reschedules || 0), 0)} automatically rescheduled slots. A slot is counted when it remains pending 25 minutes after its start.</p>
     </section></>

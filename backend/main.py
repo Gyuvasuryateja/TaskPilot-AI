@@ -169,7 +169,7 @@ def _rate_actor(request: Request, uid: str):
     _rate_hit(f"ip:{client_ip(request)}:{category}", ip_limit)
 
 
-GUEST_TRIAL_SECONDS = 2 * 60
+GUEST_TRIAL_SECONDS = 5 * 60
 
 
 def user(
@@ -895,7 +895,10 @@ def voice_agent_signed_url(
         detail = exc.read().decode("utf-8", errors="replace")[:500]
         log.warning("Sarvam Voice Agent signed URL request returned %s", exc.code)
         if not uid.startswith("guest_") and exc.code in (401, 403):
-            raise HTTPException(exc.code, "Your personal Sarvam API key was rejected or does not have Voice Agents access for this app.") from None
+            raise HTTPException(
+                exc.code,
+                "Your personal Sarvam API key does not have Voice Agents access for app Conversatio-8bd4cb55-be30 (EmbeddingGemma 2 verification is separate). Enable Voice Agents permission for this key in Sarvam Console, or create a key inside workspace 01a2a7e5-dd88-7257-91ea-1bc1fc391f07.",
+            ) from None
         raise HTTPException(exc.code if 400 <= exc.code < 500 else 502,
                             detail or "Sarvam Voice Agent could not start") from None
     except (URLError, TimeoutError, json.JSONDecodeError):

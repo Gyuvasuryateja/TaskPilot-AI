@@ -17,7 +17,7 @@ const SARVAM_VOICE_APP = {
 }
 const SARVAM_MANAGED_AGENT_ID = process.env.SARVAM_MANAGED_AGENT_ID || '01MAS94PTKQYX460ASQ9VFKM4N'
 
-const GUEST_TRIAL_SECONDS = 2 * 60
+const GUEST_TRIAL_SECONDS = 5 * 60
 const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000
 
 // In-memory store (ephemeral runtime migration from FastAPI + Firestore/SQLite)
@@ -957,7 +957,7 @@ app.get('/voice-agent/orgs/:orgId/workspaces/:workspaceId/apps/:appId/url', asyn
   }
   if (actor?.kind !== 'guest') {
     return res.status(403).json({
-      detail: 'Signed-in accounts must use their own personal Sarvam API key saved in Settings via the live backend.',
+      detail: 'Signed-in accounts use their personal Sarvam API key saved in Settings via your live backend. Make sure that key has Voice Agents access enabled for app Conversatio-8bd4cb55-be30 (EmbeddingGemma 2 verification alone does not grant Voice Agents access).',
     })
   }
   const key = String(process.env.SARVAM_VOICE_AGENT_API_KEY || '').trim()

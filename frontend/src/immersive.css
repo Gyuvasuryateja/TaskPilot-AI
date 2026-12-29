@@ -59,7 +59,7 @@ body{background:var(--void);color:var(--ink)}
   border-color:var(--line);box-shadow:8px 0 35px rgba(0,0,0,.12)
 }
 .shell .topbar{background:rgba(13,17,32,.66);border-color:var(--line);backdrop-filter:blur(14px)}
-.panel,.stat,.welcome-card,.auth-card,.modal{
+.panel,.stat,.welcome-card,.auth-card{
   background:linear-gradient(145deg,rgba(33,40,64,.82),rgba(17,24,41,.84));
   border:1px solid var(--line);
   box-shadow:0 12px 32px rgba(0,0,0,.19),inset 0 1px rgba(232,236,255,.035);
@@ -82,7 +82,7 @@ body{background:var(--void);color:var(--ink)}
   .nav:hover,.icon-btn:hover{color:#f3efff}
 }
 .primary:active,.hero-btn:active,.welcome-card:active{transform:translateY(1px)}
-input,select{background:rgba(10,16,31,.78);border-color:rgba(162,175,222,.24)}
+input,select{background:var(--bg-inset);border-color:var(--border-strong);color:var(--ink)}
 .timer-ring{border-color:#9d8bff;box-shadow:0 0 32px rgba(127,98,242,.28),inset 0 0 28px rgba(127,98,242,.14)}
 .auth-screen,.overlay{backdrop-filter:blur(12px)}
 .bubble{border:1px solid rgba(176,187,240,.1)}

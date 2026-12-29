@@ -31,6 +31,8 @@ export function CoworkCommandCenter({ timezone, language }: { timezone: string; 
   const [busy, setBusy] = useState(false)
   const [activeRunId, setActiveRunId] = useState('')
   const [error, setError] = useState('')
+  const [loadError, setLoadError] = useState('')
+  const [runsLoaded, setRunsLoaded] = useState(false)
   const [live, setLive] = useState('')
   const [open, setOpen] = useState<'skills' | 'knowledge' | 'memory' | 'schedules' | 'cowork' | ''>('')
   const [memory, setMemory] = useState('')
@@ -48,12 +50,19 @@ export function CoworkCommandCenter({ timezone, language }: { timezone: string; 
   const delegationCalls = useRef(new Set<string>())
 
   const refresh = useCallback(async () => {
-    const [r, s, k, m, a] = await Promise.all([
-      request<Run[]>('/work/runs'), request<Skill[]>('/work/skills'), request<Knowledge[]>('/work/knowledge'),
-      request<{ body: string }>('/work/memory'), request<Stats>('/work/analytics'),
-    ])
-    setRuns(r); setSkills(s); setKnowledge(k); setMemory(m.body); setStats(a)
-    try { setSchedules(await request<Schedule[]>('/work/schedules')) } catch { /* Scheduling may be disabled in older backend deployment. */ }
+    try {
+      const [r, s, k, m, a] = await Promise.all([
+        request<Run[]>('/work/runs'), request<Skill[]>('/work/skills'), request<Knowledge[]>('/work/knowledge'),
+        request<{ body: string }>('/work/memory'), request<Stats>('/work/analytics'),
+      ])
+      setRuns(r); setSkills(s); setKnowledge(k); setMemory(m.body); setStats(a)
+      setRunsLoaded(true); setLoadError('')
+      try { setSchedules(await request<Schedule[]>('/work/schedules')) } catch { /* Scheduling may be disabled in older backend deployment. */ }
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : 'Unable to load execution history.'
+      setLoadError(msg)
+      throw e
+    }
   }, [])
   useEffect(() => { void refresh().catch(e => setError(e.message)) }, [refresh])
 
@@ -83,7 +92,11 @@ export function CoworkCommandCenter({ timezone, language }: { timezone: string; 
       })
       if (failure) throw new Error(failure)
       setActiveRunId(''); await refresh()
-    } catch (e) { setError((e as Error).message); await refresh().catch(() => undefined) }
+    } catch (e) {
+      setLive('')
+      setError((e as Error).message)
+      await refresh().catch(() => undefined)
+    }
     finally { setActiveRunId(''); setBusy(false) }
   }
   async function control(run: Run, action: string) {
@@ -144,7 +157,7 @@ export function CoworkCommandCenter({ timezone, language }: { timezone: string; 
     <div className="cowork-layout">
       <section className="panel cowork-planner"><div className="cowork-section-head"><div><div className="eyebrow">NEW EXECUTION</div><h3>What outcome do you want?</h3></div><Sparkles size={19} /></div>
         <form onSubmit={plan}><label htmlFor="cowork-goal">Outcome</label><textarea id="cowork-goal" value={goal} onChange={e => setGoal(e.target.value)} maxLength={4000} rows={4} placeholder="For example: Prepare my hackathon demo by Friday, including a tested flow, short script and release checklist." />
-          <div className="cowork-plan-options"><label>Teammate focus<select value={specialist} onChange={e => setSpecialist(e.target.value)}>{specialists.map(([id, name]) => <option key={id} value={id}>{name}</option>)}</select></label><span>Reply language: {language === 'auto' ? 'automatic' : language}</span></div>
+          <div className="cowork-plan-options"><label>Teammate focus<select value={specialist} onChange={e => setSpecialist(e.target.value)}>{specialists.map(([id, name]) => <option key={id} value={id}>{name}</option>)}</select></label><span title="Applies to generated AI replies only. The interface stays in English.">AI reply language: {language === 'auto' ? 'auto-detect' : language} · UI stays English</span></div>
           <button className="primary" disabled={busy || !goal.trim()}>{busy ? <><LoaderCircle className="spin" size={17} /> Building your plan…</> : <><Send size={16} /> Generate execution plan</>}</button>
         </form>{(busy || live) && <div className="cowork-live"><Activity size={16} /><span>{live || 'Waiting for the planner…'}</span>{activeRunId && <button className="secondary" onClick={() => void control({ id: activeRunId, status: 'planning', goal: '' }, 'cancel')}><X size={14} /> Cancel plan</button>}</div>}
         <div className="cowork-roster">{specialists.slice(1).map(([id, name]) => <span key={id}><i />{name}</span>)}</div>
@@ -166,7 +179,9 @@ export function CoworkCommandCenter({ timezone, language }: { timezone: string; 
     {open === 'cowork' && <section className="panel cowork-detail"><div className="cowork-section-head"><div><div className="eyebrow">OFFICIAL COWORK INTEROPERABILITY</div><h3>Connect this workspace to Sarvam Cowork</h3></div><Link2 size={18} /></div><p className="cowork-copy">Generate a TaskPilot connector key, then add a remote MCP connector in Cowork. The key is shown once and stored only as a hash.</p><button className="secondary" onClick={() => void createConnector()}><Link2 size={15} /> Generate connector key</button>{connectorKey && <div className="connector-once"><label>Copy this key now</label><code>{connectorKey}</code><button className="secondary" onClick={() => { void navigator.clipboard.writeText(connectorKey); setCopied(true) }}>{copied ? <Check size={15} /> : <Link2 size={15} />}{copied ? 'Copied' : 'Copy key'}</button></div>}<div className="cowork-endpoint"><span>Remote MCP endpoint</span><code>{apiBase ? `${apiBase}/mcp` : 'Set VITE_API_URL before deployment'}</code></div><button className="text-btn" onClick={() => { void request('/cowork/connector-key', undefined, 'DELETE').then(() => { setConnectorKey(''); setCopied(false) }).catch(e => setError(e.message)) }}><X size={14} /> Revoke current connector key</button><ol className="cowork-steps"><li>In Cowork, open custom connectors and add a remote MCP server.</li><li>Use the endpoint shown above.</li><li>Choose bearer token authentication and paste the generated key.</li><li>Enable the listed TaskPilot task tools.</li></ol><p className="cowork-note">Cowork’s own workspace and agents cannot be created or controlled through Managed Agents APIs. This connector gives Cowork authenticated access to these TaskPilot task tools.</p></section>}
 
     <section className="cowork-run-list"><div className="cowork-section-head"><div><div className="eyebrow">PERSISTENT RUN HISTORY</div><h3>Plans and task execution</h3></div><button className="icon-btn" onClick={() => void refresh()} aria-label="Refresh"><RefreshCw size={16} /></button></div>
-      {!runs.length && <div className="empty"><Users size={24} /><strong>No execution runs yet</strong><span>Describe an outcome above to start your specialist team.</span></div>}
+      {!runs.length && (loadError && !runsLoaded
+        ? <div className="empty"><CircleAlert size={24} /><strong>Unable to load execution history</strong><span>{loadError}</span><button className="text-btn" onClick={() => { setError(''); void refresh().catch(e => setError(e.message)) }}>Retry</button></div>
+        : <div className="empty"><Users size={24} /><strong>No execution runs yet</strong><span>Describe an outcome above to start your specialist team.</span></div>)}
       {runs.map(run => <article className="panel cowork-run" key={run.id}><div className="cowork-run-top"><div><span className={'run-status ' + run.status}>{run.status.replaceAll('_', ' ')}</span><h4>{run.goal}</h4><small>{when(run.created)} · {specialists.find(([id]) => id === run.specialist)?.[1] || 'Lead orchestrator'}</small></div><div className="cowork-run-actions">{run.reply && <button className="secondary" onClick={() => download(run)}><ArrowDownToLine size={15} /> Download plan</button>}{run.status === 'awaiting_approval' && <button className="primary" disabled={busy} onClick={() => void approve(run)}><Check size={15} /> Approve & create tasks</button>}{run.status === 'running' && <button className="secondary" onClick={() => void control(run, 'pause')}><Pause size={15} /> Pause</button>}{run.status === 'paused' && <button className="secondary" onClick={() => void control(run, 'resume')}><Play size={15} /> Resume</button>}{['running', 'paused', 'planning', 'awaiting_approval', 'failed'].includes(run.status) && <button className="icon-btn" onClick={() => void control(run, 'cancel')} title="Cancel run"><X size={16} /></button>}{run.status === 'failed' && <button className="secondary" onClick={() => void control(run, 'retry')}><RefreshCw size={15} /> Retry approval</button>}</div></div>
         {run.reply && <div className="cowork-plan-text">{run.reply}<button className="text-btn" onClick={() => download(run)}><ArrowDownToLine size={15} /> Download as Markdown</button></div>}
         {run.error && <div className="cowork-error"><CircleAlert size={15} />{run.error}</div>}

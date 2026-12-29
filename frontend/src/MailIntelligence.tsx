@@ -16,7 +16,8 @@ import { request } from './api'
 import { clearGmailAccessToken, connectGmail, getGmailAccessToken } from './firebase'
 import {
   GmailAuthError,
-  fetchAndAnalyzeEmails,
+  GmailScopeError,
+  scanGmailInbox,
   summarizeEmails,
   type AnalyzedEmail,
   type ScanPreset,
@@ -69,20 +70,37 @@ export function MailIntelligence({
   const [savingTaskId, setSavingTaskId] = useState<string | null>(null)
   const [savedTaskIds, setSavedTaskIds] = useState<Set<string>>(() => new Set())
   const [taskNotice, setTaskNotice] = useState('')
+  const [lastScannedAt, setLastScannedAt] = useState<string | null>(null)
+  const [partialNotice, setPartialNotice] = useState('')
 
   const runScan = useCallback(async (activeToken: string, scanPreset: ScanPreset) => {
     setLoading(true)
     setError('')
+    setPartialNotice('')
     try {
-      const analyzed = await fetchAndAnalyzeEmails(activeToken, scanPreset, 25)
-      setEmails(analyzed)
-      setSelectedId(current => (current && analyzed.some(m => m.id === current) ? current : analyzed[0]?.id || null))
+      const scan = await scanGmailInbox(activeToken, scanPreset, 25)
+      setEmails(scan.emails)
+      setLastScannedAt(scan.lastScannedAt)
+      setPartialNotice(
+        scan.failedCount > 0
+          ? `Loaded ${scan.emails.length} of ${scan.totalListed} messages — ${scan.failedCount} could not be fetched.`
+          : '',
+      )
+      setSelectedId(current => (current && scan.emails.some(m => m.id === current) ? current : scan.emails[0]?.id || null))
     } catch (err) {
       if (err instanceof GmailAuthError) {
         clearGmailAccessToken()
         setToken(null)
         setEmails([])
         setSelectedId(null)
+        setLastScannedAt(null)
+        setError(err.message)
+      } else if (err instanceof GmailScopeError) {
+        clearGmailAccessToken()
+        setToken(null)
+        setEmails([])
+        setSelectedId(null)
+        setLastScannedAt(null)
         setError(err.message)
       } else {
         setError(err instanceof Error ? err.message : 'Could not analyze Gmail messages. Please try again.')
@@ -105,6 +123,7 @@ export function MailIntelligence({
     }
     setConnecting(true)
     setError('')
+    setPartialNotice('')
     try {
       const result = await connectGmail()
       setConnectedEmail(result.user.email || userEmail)
@@ -116,9 +135,13 @@ export function MailIntelligence({
           ? 'Gmail connection was cancelled.'
           : code === 'auth/popup-blocked'
             ? 'Popup was blocked by your browser. Allow popups for this site and try again.'
-            : err instanceof Error
-              ? err.message
-              : 'Could not connect Gmail. Please try again.',
+            : code === 'auth/unauthorized-domain'
+              ? 'This domain is not authorized for Google Sign-In yet. Add it under Firebase Authentication → Settings → Authorized domains.'
+              : code === 'auth/operation-not-allowed'
+                ? 'Google Sign-In is not enabled in Firebase Authentication yet.'
+                : err instanceof Error
+                  ? err.message
+                  : 'Could not connect Gmail. Please try again.',
       )
     } finally {
       setConnecting(false)
@@ -132,6 +155,8 @@ export function MailIntelligence({
     setSelectedId(null)
     setError('')
     setTaskNotice('')
+    setLastScannedAt(null)
+    setPartialNotice('')
   }
 
   async function createTaskFromEmail(mail: AnalyzedEmail) {
@@ -142,6 +167,7 @@ export function MailIntelligence({
       const priority = mail.urgencyScore >= 42 || mail.riskLevel === 'high' ? 'high' : mail.deadlineHint ? 'medium' : 'low'
       const steps = [
         `Review email from ${mail.senderName} (${mail.senderEmail})`,
+        ...(mail.deadlineHint ? [`Deadline cue: ${mail.deadlineHint}`] : []),
         ...(mail.riskLevel === 'high' || mail.riskLevel === 'medium'
           ? ['Verify sender authenticity before clicking links or sharing info']
           : ['Reply or complete the requested action']),
@@ -224,7 +250,18 @@ export function MailIntelligence({
             <li><ShieldCheck size={16} /><span>Strictly read-only — never sends, edits, or deletes emails, and keeps access only in memory for this tab.</span></li>
           </ul>
 
-          {error && <div className="error" role="alert">{error}</div>}
+          {error && (
+            <div className="error" role="alert">
+              <strong>{error}</strong>
+              {/Gmail|403|permission|scope|API/i.test(error) && (
+                <ul className="mail-troubleshoot-list">
+                  <li>On the Google consent screen, tick the checkbox to allow TaskPilot to view your Gmail messages.</li>
+                  <li>In Google Cloud Console for your Firebase project, enable the <strong>Gmail API</strong> under APIs &amp; Services.</li>
+                  <li>If your OAuth consent screen is in Testing mode, add your email under Test Users.</li>
+                </ul>
+              )}
+            </div>
+          )}
 
           <button type="button" className="gsi-material-button" disabled={connecting} onClick={() => void handleConnect()}>
             <GoogleGIcon />
@@ -252,7 +289,10 @@ export function MailIntelligence({
       <div className="mail-toolbar">
         <div className="mail-toolbar-meta">
           <span className="mail-account-badge"><Mail size={14} /> {connectedEmail || 'Connected Gmail'}</span>
-          <span>Read-only · in-memory session</span>
+          <span>
+            Read-only · in-memory session
+            {lastScannedAt ? ` · Scanned ${new Date(lastScannedAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}` : ''}
+          </span>
         </div>
         <div className="mail-toolbar-actions">
           <select aria-label="Mailbox scan scope" value={preset} onChange={e => setPreset(e.target.value as ScanPreset)}>
@@ -271,9 +311,28 @@ export function MailIntelligence({
       </div>
 
       {error && (
-        <div className="error banner" role="alert">
-          <span>{error}</span>
-          <button type="button" className="text-btn" onClick={() => token && void runScan(token, preset)}>Retry</button>
+        <div className="error mail-error-banner" role="alert">
+          <div className="mail-error-row">
+            <strong>{error}</strong>
+            <div className="mail-error-actions">
+              <button type="button" className="text-btn" disabled={loading} onClick={() => token && void runScan(token, preset)}>Retry</button>
+              <button type="button" className="secondary" disabled={connecting} onClick={() => void handleConnect()}>
+                {connecting ? 'Reconnecting…' : 'Reconnect Gmail'}
+              </button>
+            </div>
+          </div>
+          {/Gmail|403|permission|scope|API/i.test(error) && (
+            <ul className="mail-troubleshoot-list">
+              <li>On the Google consent screen, tick the checkbox to allow TaskPilot to view your Gmail messages.</li>
+              <li>Ensure the <strong>Gmail API</strong> is enabled in your Google Cloud project under APIs &amp; Services.</li>
+              <li>If your consent screen is in Testing mode, add your email under Test Users.</li>
+            </ul>
+          )}
+        </div>
+      )}
+      {partialNotice && !error && (
+        <div className="mail-partial-notice" role="status">
+          <AlertTriangle size={15} /> <span>{partialNotice}</span>
         </div>
       )}
       {taskNotice && <div className="toast" role="status"><CheckCircle2 size={16} /> {taskNotice}</div>}
@@ -363,10 +422,18 @@ export function MailIntelligence({
               ? 'Try changing the scan scope above or refresh to check again.'
               : 'Clear your search or switch to All to inspect every scanned email.'}
           </span>
+          {emails.length > 0 && (
+            <button type="button" className="secondary" onClick={() => { setFilter('all'); setSearch('') }}>
+              Clear filters
+            </button>
+          )}
         </div>
       ) : (
         <div className="mail-workspace">
           <div className="mail-list" role="list">
+            <div className="mail-list-meta">
+              Showing {filtered.length} of {emails.length} scanned email{emails.length === 1 ? '' : 's'}
+            </div>
             {filtered.map(mail => {
               const isSelected = selected?.id === mail.id
               const rowClass = [
@@ -468,6 +535,19 @@ export function MailIntelligence({
                 <div className="mail-findings">
                   <h3><ShieldCheck size={15} /> No suspicious or urgent flags detected</h3>
                   <p className="muted">This message passed our standard content, sender, link, and attachment checks.</p>
+                </div>
+              )}
+
+              {selected.hasAttachments && (
+                <div className="mail-findings">
+                  <h3>Attachments ({selected.attachmentNames.length})</h3>
+                  <ul className="mail-attachments-list">
+                    {selected.attachmentNames.map((name, i) => (
+                      <li key={i} className={selected.riskyAttachments.includes(name) ? 'is-risky' : ''}>
+                        {name}{selected.riskyAttachments.includes(name) ? ' (risky file type)' : ''}
+                      </li>
+                    ))}
+                  </ul>
                 </div>
               )}
 
