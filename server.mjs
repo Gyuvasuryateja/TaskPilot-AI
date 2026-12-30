@@ -340,13 +340,23 @@ app.use((_req, res, next) => {
 app.use(express.json({ limit: '5mb' }))
 
 // --- Public Config & Health ---
-app.get('/health', (_req, res) => {
-  res.json({
+app.all('/health', (req, res, next) => {
+  if (req.method !== 'GET' && req.method !== 'HEAD') return next()
+  res.set('Cache-Control', 'no-store')
+  if (req.method === 'HEAD') return res.status(200).end()
+  return res.json({
     status: 'ok',
     mode: 'nodejs-firebase',
     sarvamManagedAgentId: SARVAM_MANAGED_AGENT_ID,
     sarvamVoiceApp: SARVAM_VOICE_APP,
   })
+})
+
+app.all('/ping', (req, res, next) => {
+  if (req.method !== 'GET' && req.method !== 'HEAD') return next()
+  res.set('Cache-Control', 'no-store')
+  if (req.method === 'HEAD') return res.status(200).end()
+  return res.json({ status: 'ok' })
 })
 
 app.get('/api/config', (_req, res) => {

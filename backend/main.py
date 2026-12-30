@@ -25,7 +25,7 @@ from dotenv import load_dotenv
 from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import JSONResponse, Response, StreamingResponse
 from google.api_core.exceptions import ResourceExhausted, RetryError
 from firebase_admin import auth, credentials, firestore
 from pydantic import BaseModel, Field, ValidationError
@@ -793,9 +793,13 @@ async def firestore_retry_error(request: Request, exc: RetryError):
     return JSONResponse(status_code=503, content={"detail": "Workspace storage is temporarily unavailable. Please try again shortly."})
 
 
-@app.get("/health")
-def health():
-    return {"status": "ok"}
+@app.api_route("/health", methods=["GET", "HEAD"])
+@app.api_route("/ping", methods=["GET", "HEAD"])
+def health(request: Request):
+    headers = {"Cache-Control": "no-store"}
+    if request.method == "HEAD":
+        return Response(status_code=200, headers=headers)
+    return JSONResponse({"status": "ok"}, headers=headers)
 
 
 @app.get("/health/config")

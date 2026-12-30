@@ -5,6 +5,11 @@ export const configured = firebaseConfigured
 const base = resolvedApiUrl
 export const apiBase = base
 export const voiceAgentProxyBase = `${base}/voice-agent/`
+if (typeof window !== 'undefined' && /^https?:\/\//i.test(base)) {
+  try {
+    void fetch(`${base}/health`, { method: 'GET', cache: 'no-store', keepalive: true }).catch(() => undefined)
+  } catch { /* Non-blocking warm-up only. */ }
+}
 const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
 const GUEST_ID_KEY = 'taskpilot_guest_id'
 const GUEST_TASKS_KEY = 'taskpilot_guest_tasks'
